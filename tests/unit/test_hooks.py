@@ -1204,7 +1204,20 @@ class PrivateFiles(HookCase):
             self.assertIn("private", json.dumps(out) + err)
 
     def test_a_call_that_cannot_be_checked_is_denied(self):
-        self.assertEqual(self.as_agent("finance", "Bash", {"command": "cat a\0b"}), "deny")
+        # The shell cuts or drops these bytes; the checks must not read the call differently.
+        for cmd in ("cat a\0b", "cat docs/legal/sett*\0x", "cat docs/legal/settlement.m?\0", "cat docs/le\0gal/settlement.md",
+                    "cat docs/legal/settle\x0bment.md", "cat docs/legal/\x1fsettlement.md", "echo hi\x7f"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
+                self.assertEqual(self.as_agent(None, "Bash", {"command": cmd}), "deny", "the CEO's session too")
+        self.assertEqual(self.as_agent("finance", "Read", {"file_path": "docs/le\0gal/settlement.md"}), "deny")
+        self.assertEqual(self.as_agent("finance", "Grep", {"pattern": "x", "path": "docs/legal\x01"}), "deny")
+        self.assertEqual(self.as_agent("finance", "mcp__x__y", {"q": {"items": ["a\0b"]}}), "deny")
+
+    def test_ordinary_whitespace_is_not_a_control_character(self):
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": "echo a\tb\r\necho c"}), "allow")
+        self.assertEqual(self.as_agent("finance", "Write", {"file_path": "notes.md", "content": "a\x0cb\x1b[0m"}), "allow",
+                         "control characters in the content of a file are not a command")
 
     def test_no_registry_no_rule(self):
         os.remove(os.path.join(self.repo, "memory", "private.md"))
