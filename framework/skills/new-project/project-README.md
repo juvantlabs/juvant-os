@@ -21,6 +21,7 @@ tags: [project]
 
 <!-- One line per repository or document library, and who can read it.
      Mark the ones shared outside the company: writing there is outbound.
+     Code repositories start from the company's project template, if CLAUDE.md names one.
 | Repository / library | What | Read by |
 |---|---|---|
 | github.com/org/project-code | code | company only |
