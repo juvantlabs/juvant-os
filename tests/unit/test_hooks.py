@@ -1257,6 +1257,26 @@ class PrivateFiles(HookCase):
         rc, out, _ = self.run_hook("limits", ev)
         self.assertEqual("deny" if rc == 2 else out.get("hookSpecificOutput", {}).get("permissionDecision", "allow"), "deny")
 
+    def test_name_recorded_decomposed_in_git_history(self):
+        # A clone on Linux records the name as written; macOS git composes what it is asked for.
+        repo = os.path.join(self.repo, "projects", "p")
+        os.makedirs(os.path.join(repo, "notes"))
+        with open(os.path.join(repo, "notes", "societa\u0300.md"), "w", encoding="utf-8") as f:
+            f.write("terms")
+        raw = ["-c", "core.precomposeunicode=false"]
+        for c in (["init", "-q"], raw + ["add", "."], raw + ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *c], check=True, capture_output=True)
+        with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+            f.write("# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
+                    "| projects/p/notes/societ\u00e0.md | legal | terms | 2026-11-30 |\n")
+        for cmd in ("git log -p", "git show HEAD", "git log -p -- notes", "git archive HEAD"):
+            with self.subTest(cmd=cmd):
+                ev = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "s1", "agent_type": "finance", "cwd": repo}
+                rc, out, _ = self.run_hook("limits", ev)
+                self.assertEqual("deny" if rc == 2 else out.get("hookSpecificOutput", {}).get("permissionDecision", "allow"), "deny")
+        ev = {"tool_name": "Bash", "tool_input": {"command": "git log --stat"}, "session_id": "s1", "agent_type": "finance", "cwd": repo}
+        self.assertEqual(self.run_hook("limits", ev)[0], 0, "names only: not the content")
+
     def test_mcp_names_in_keys_and_deep_values(self):
         with open(os.path.join(self.repo, "memory", "private.md"), "a", encoding="utf-8") as f:
             f.write("| ContrattoSociet\u00e0 | legal | terms | 2026-11-30 |\n")

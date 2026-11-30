@@ -1727,9 +1727,13 @@ def git_shows(args, here, target, names_fed):
         return False
     if sub in ("blame", "cat-file"):
         return any(path_relation(w, here, target) == "file" for w in wanted)
-    spec = ":(top,literal,icase)" + os.path.relpath(target, top)
+    rel = os.path.relpath(target, top)
+    # History may hold the name in either spelling (a clone on Linux keeps it as written): ask for both, as written.
+    specs = sorted({":(top,literal,icase)" + unicodedata.normalize(f, rel) for f in ("NFC", "NFD")})
+    raw = ("-c", "core.precomposeunicode=false")
     # Anything git itself can't confirm counts as shown.
-    tracked = git_out(top, "log", "--all", "-1", "--format=%h", "--", spec) != "" or git_out(top, "ls-files", "--", spec) != ""
+    tracked = git_out(top, *raw, "log", "--all", "-1", "--format=%h", "--", *specs) != "" or \
+        git_out(top, *raw, "ls-files", "--", *specs) != ""
     if sub == "grep":
         names = any(f in ("--files-with-matches", "--name-only", "--count", "-q", "--quiet", "-c", "-l", "-L")
                     or re.match(r"^-[a-zA-Z]*[lLcq]", f) for f in flags)
@@ -1752,13 +1756,13 @@ def git_shows(args, here, target, names_fed):
         if not all(REV.match(w) for w in revs):
             return True
         cached = [f for f in flags if f in ("--cached", "--staged")]
-        out = git_out(top, "diff", "--no-ext-diff", "--name-only", *cached, *revs, "--", spec)
+        out = git_out(top, *raw, "diff", "--no-ext-diff", "--name-only", *cached, *revs, "--", *specs)
         return out != ""
     if sub == "show":
         revs = plain or ["HEAD"]
         if not all(REV.match(w) for w in revs):
             return any(not REV.match(w) and ":" not in w for w in revs)
-        return git_out(top, "show", "--no-ext-diff", "--name-only", "--format=", *revs, "--", spec) != ""
+        return git_out(top, *raw, "show", "--no-ext-diff", "--name-only", "--format=", *revs, "--", *specs) != ""
     return True
 
 
