@@ -2190,7 +2190,8 @@ def bash_shows(command, cwd, target, depth=0, fed=False):
                 return True
             continue
         if verb == "find":
-            if find_shows(args, here, target, fed, any("(" in w or ")" in w or w == "," for w in raw)):
+            # Groups, commas and $ (left as is inside single quotes, expanded elsewhere): exclusions aren't trusted.
+            if find_shows(args, here, target, fed, any("(" in w or ")" in w or w == "," or "$" in w for w in raw)):
                 return True
             continue
         if verb in COPIERS and copy_shows(verb, args, here, target):

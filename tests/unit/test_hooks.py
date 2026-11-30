@@ -1369,6 +1369,8 @@ class PrivateFiles(HookCase):
         rel = os.path.relpath(os.path.join(self.repo, "docs"), os.path.expanduser("~"))
         self.assertEqual(self.as_agent("finance", "Bash", {"command": f"find ~/{rel} ! -path '~/*' -exec cat {{}} +"}), "deny",
                          "the shell expands ~ in the root, not in the quoted pattern")
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": f"find $HOME/{rel} ! -path '$HOME/*' -exec cat {{}} +"}), "deny",
+                         "nor $HOME inside single quotes")
 
     def test_find_with_folder_case_unlike_the_registry(self):
         os.rename(os.path.join(self.repo, "docs", "legal"), os.path.join(self.repo, "docs", "Legal"))
