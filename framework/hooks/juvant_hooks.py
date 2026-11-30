@@ -547,6 +547,7 @@ def mcp_decision(cfg, tool, inp=None):
 
 CONTROL_CHAR = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # tab and line feed only
 # Python splits words on these, the shell doesn't (and the reverse for none): a command with one can't be read alike.
+MCP_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 ODD_SPACE = re.compile("[\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
 UNREADABLE_PATH_KEYS = ("file_path", "path", "notebook_path")
 # What an MCP call carries as text, not as a name: control characters there are content.
@@ -575,6 +576,7 @@ def unreadable_text(tool, inp):
         m = ODD_SPACE.search(str(inp.get("command") or ""))
         if m:
             return f"U+{ord(m.group()):04X}"
+    mcp_fields = []
     fields = [inp.get("command")] if tool == "Bash" else []
     fields += [inp.get(k) for k in UNREADABLE_PATH_KEYS]
     if tool == "Grep":
@@ -592,11 +594,16 @@ def unreadable_text(tool, inp):
             elif depth < 20 and isinstance(v, list):
                 for x in v:
                     yield from named(x, depth + 1)
-        fields += list(named(inp))
+        mcp_fields = list(named(inp))
     for s in fields:
         m = CONTROL_CHAR.search(s) if isinstance(s, str) else None
         if m:
             return f"U+{ord(m.group()):04X}"
+    if tool.startswith("mcp__"):  # line breaks, CR included, are ordinary there: the check compares text
+        for s in mcp_fields:
+            m = MCP_CONTROL.search(s)
+            if m:
+                return f"U+{ord(m.group()):04X}"
     return ""
 
 
@@ -1809,6 +1816,19 @@ def git_shows(args, here, target, names_fed):
     return True
 
 
+def stored_path(target):
+    """The target's path with each name as stored on disk (case may differ from the registry on macOS)."""
+    out = os.sep
+    for part in [p for p in target.split(os.sep) if p]:
+        try:
+            found = [n for n in os.listdir(out) if n == part] or \
+                [n for n in os.listdir(out) if nfc(n).casefold() == nfc(part).casefold()]
+        except OSError:
+            found = []
+        out = os.path.join(out, found[0] if found else part)
+    return out
+
+
 def stored_names(target):
     """The target's file name as written in the registry and as stored on disk (case may differ on macOS)."""
     name = os.path.basename(target)
@@ -1820,7 +1840,7 @@ def stored_names(target):
     return sorted(out)
 
 
-def find_shows(args, here, target, names_fed):
+def find_shows(args, here, target, names_fed, grouped=False):
     roots = []
     for a in args:
         if a.startswith(("-", "(", "!")):
@@ -1832,12 +1852,18 @@ def find_shows(args, here, target, names_fed):
     if not names_fed and not any(os.path.basename((args[i + 1:i + 2] or [""])[0]) not in NAME_ONLY for i in runs):
         return False
     name = os.path.basename(target).casefold()
-    printed = []  # the target's path as find prints it, from each root that holds it
+    printed, printed_as_stored = [], []  # the target's path as find prints it, from each root that holds it
+    on_disk = stored_path(target).split(os.sep)
     for r in roots or ["."]:
         base = nfc(os.path.realpath(os.path.join(here, os.path.expanduser(r))))
         if target.casefold().startswith(base.casefold() + os.sep):
-            printed.append((r.rstrip("/") or "/") + "/" + os.path.relpath(target, base))
-    if "-o" not in args and "-or" not in args:
+            rel = os.path.relpath(target, base)
+            printed.append((r.rstrip("/") or "/") + "/" + rel)
+            printed_as_stored.append((r.rstrip("/") or "/") + "/" + os.sep.join(on_disk[-len(rel.split(os.sep)):]))
+    # Groups, alternatives and commas: an exclusion inside may not exclude (`! ( ! -name x )` means x).
+    grouped = grouped or any(a in ("-o", "-or", ",", "(", ")", "\\(", "\\)") for a in args) or \
+        any(a in ("!", "-not", "\\!") and b in ("!", "-not", "\\!") for a, b in zip(args, args[1:]))
+    if not grouped:
         for i, a in enumerate(args[:-1]):
             negated = args[i - 1] in ("!", "-not", "\\!")
             fold = a in ("-iname", "-ipath", "-iwholename") or not negated  # to show, case doesn't narrow it
@@ -1846,8 +1872,7 @@ def find_shows(args, here, target, names_fed):
                 names = [name] if fold else stored_names(target)
                 hit = (all if negated else any)(glob_component(pat, n, sure=negated) for n in names)
             elif a in ("-path", "-ipath", "-wholename", "-iwholename"):  # `*` matches `/` too
-                paths = [p.casefold() for p in printed] if fold else \
-                    [os.path.join(os.path.dirname(p), n) for p in printed for n in stored_names(target)]
+                paths = [p.casefold() for p in printed] if fold else printed + printed_as_stored
                 hit = (all if negated else any)(glob_component(pat, p, sure=negated) for p in paths) if paths else not negated
             else:
                 continue
@@ -2165,7 +2190,7 @@ def bash_shows(command, cwd, target, depth=0, fed=False):
                 return True
             continue
         if verb == "find":
-            if find_shows(args, here, target, fed):
+            if find_shows(args, here, target, fed, any("(" in w or ")" in w or w == "," for w in raw)):
                 return True
             continue
         if verb in COPIERS and copy_shows(verb, args, here, target):
@@ -2205,11 +2230,12 @@ def grep_tool_shows(inp, cwd, target):
 
 
 def squash_path(text):
-    """`a//b`, `a/./b` and `a/x/../b` written as `a/b`, as a server or file system reads them."""
+    """`a//b`, `a/./b`, `a/x/../b` and `a\\b` written as `a/b`, as a server or file system reads them."""
+    text = text.replace("\\\\", "/")  # a backslash, as JSON writes it
     text = re.sub(r"(?<!:)/{2,}", "/", text)
     text = re.sub(r"/(\./)+", "/", text)
     while True:
-        t = re.sub(r"/(?!\.\.(?:/|$))[^/\s\"]+/\.\.(?=/|$)", "", text, count=1)
+        t = re.sub(r"/(?!\.\.(?:/|$))[^/\"]+/\.\.(?=/|$)", "", text, count=1)
         if t == text:
             return text
         text = t
