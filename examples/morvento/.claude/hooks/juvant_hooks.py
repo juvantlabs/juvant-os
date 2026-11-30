@@ -549,7 +549,9 @@ CONTROL_CHAR = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # tab and line feed only
 # Python splits words on these, the shell doesn't (and the reverse for none): a command with one can't be read alike.
 ODD_SPACE = re.compile("[\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
 UNREADABLE_PATH_KEYS = ("file_path", "path", "notebook_path")
-MCP_PATH_KEY = re.compile(r"(path|paths|uri|url|file|filename|folder|dir|directory|name)$", re.I)
+# What an MCP call carries as text, not as a name: control characters there are content.
+MCP_CONTENT_KEY = re.compile(r"(body|content|contents|text|message|html|comment|description|subject|note|notes|data|"
+                             r"markdown|summary|caption|title|query|q)$", re.I)
 
 
 def unreadable_text(tool, inp):
@@ -579,13 +581,13 @@ def unreadable_text(tool, inp):
         fields.append(inp.get("glob"))
     if tool == "Glob":
         fields.append(inp.get("pattern"))
-    if tool.startswith("mcp__"):  # names of files and places, at any depth
+    if tool.startswith("mcp__"):  # every name, id or place, at any depth, lists included; not the content
         def named(v, depth=0):
-            if depth < 20 and isinstance(v, dict):
+            if isinstance(v, str):
+                yield v
+            elif depth < 20 and isinstance(v, dict):
                 for k, x in v.items():
-                    if isinstance(x, str) and MCP_PATH_KEY.search(str(k)):
-                        yield x
-                    else:
+                    if not MCP_CONTENT_KEY.search(str(k)):
                         yield from named(x, depth + 1)
             elif depth < 20 and isinstance(v, list):
                 for x in v:
@@ -1770,9 +1772,10 @@ def git_shows(args, here, target, names_fed):
     rel = os.path.relpath(target, top)
     # History may hold the name in either spelling (a clone on Linux keeps it as written): ask for both, as written.
     specs = [":(top,literal,icase)" + p for p in spellings(rel)]
+    too_many = len(specs) >= 64  # past the cap some spellings aren't asked: count it as tracked
     raw = ("-c", "core.precomposeunicode=false")
     # Anything git itself can't confirm counts as shown.
-    tracked = git_out(top_dir, *raw, "log", "--all", "-1", "--format=%h", "--", *specs) != "" or \
+    tracked = too_many or git_out(top_dir, *raw, "log", "--all", "-1", "--format=%h", "--", *specs) != "" or \
         git_out(top_dir, *raw, "ls-files", "--", *specs) != ""
     if sub == "grep":
         names = any(f in ("--files-with-matches", "--name-only", "--count", "-q", "--quiet", "-c", "-l", "-L")
@@ -1806,6 +1809,17 @@ def git_shows(args, here, target, names_fed):
     return True
 
 
+def stored_names(target):
+    """The target's file name as written in the registry and as stored on disk (case may differ on macOS)."""
+    name = os.path.basename(target)
+    out = {name}
+    try:
+        out |= {n for n in os.listdir(os.path.dirname(target)) if nfc(n).casefold() == name.casefold()}
+    except OSError:
+        pass
+    return sorted(out)
+
+
 def find_shows(args, here, target, names_fed):
     roots = []
     for a in args:
@@ -1826,11 +1840,15 @@ def find_shows(args, here, target, names_fed):
     if "-o" not in args and "-or" not in args:
         for i, a in enumerate(args[:-1]):
             negated = args[i - 1] in ("!", "-not", "\\!")
+            fold = a in ("-iname", "-ipath", "-iwholename") or not negated  # to show, case doesn't narrow it
+            pat = args[i + 1].casefold() if fold else args[i + 1]
             if a in ("-name", "-iname"):
-                hit = glob_component(args[i + 1].casefold(), name, sure=negated)
+                names = [name] if fold else stored_names(target)
+                hit = (all if negated else any)(glob_component(pat, n, sure=negated) for n in names)
             elif a in ("-path", "-ipath", "-wholename", "-iwholename"):  # `*` matches `/` too
-                hit = (all if negated else any)(glob_component(args[i + 1].casefold(), p.casefold(), sure=negated)
-                                                for p in printed) if printed else not negated
+                paths = [p.casefold() for p in printed] if fold else \
+                    [os.path.join(os.path.dirname(p), n) for p in printed for n in stored_names(target)]
+                hit = (all if negated else any)(glob_component(pat, p, sure=negated) for p in paths) if paths else not negated
             else:
                 continue
             if hit == negated:
@@ -2186,6 +2204,17 @@ def grep_tool_shows(inp, cwd, target):
     return globs_select(globs + [cur], target, os.path.realpath(os.path.join(cwd, os.path.expanduser(root))))
 
 
+def squash_path(text):
+    """`a//b`, `a/./b` and `a/x/../b` written as `a/b`, as a server or file system reads them."""
+    text = re.sub(r"(?<!:)/{2,}", "/", text)
+    text = re.sub(r"/(\./)+", "/", text)
+    while True:
+        t = re.sub(r"/(?!\.\.(?:/|$))[^/\s\"]+/\.\.(?=/|$)", "", text, count=1)
+        if t == text:
+            return text
+        text = t
+
+
 def private_violation(tool, inp, who, cwd=None):
     """(registry row, file name to exclude or "") that this call would break, or None. The name is
     set when the call only reaches the file through a folder, a wildcard or git."""
@@ -2198,10 +2227,11 @@ def private_violation(tool, inp, who, cwd=None):
     blob = nfc(json.dumps(inp, ensure_ascii=False))  # keys and deep values too
     plain = blob.casefold()
     for _ in range(3):  # %2E, %252E…: what a server decodes
-        plain = urllib.parse.unquote_plus(plain)
+        plain = nfc(urllib.parse.unquote_plus(plain))
+    plain = squash_path(plain)
     for target, match, raw in rows:
         if target is None:  # a URL or an id: found in the text, without case or percent-encoding
-            m = urllib.parse.unquote_plus(match.casefold())
+            m = squash_path(nfc(urllib.parse.unquote_plus(match.casefold())))
             if match in blob or m in plain:
                 return raw, ""
             continue
@@ -2224,7 +2254,7 @@ def private_violation(tool, inp, who, cwd=None):
             found = bash_shows(cmd, cwd, target)
             if found:
                 return raw, (SED_RUNS if found == SED_RUNS else name)
-        elif tool.startswith("mcp__") and match.casefold() in blob.casefold():
+        elif tool.startswith("mcp__") and (match.casefold() in blob.casefold() or squash_path(match.casefold()) in plain):
             return raw, ""
     return None
 

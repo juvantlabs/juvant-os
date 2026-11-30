@@ -1329,6 +1329,10 @@ class PrivateFiles(HookCase):
                     "find docs ! -path '*/other/*' -exec cat {} +", "find docs -not -wholename 'docs/legal/x*' -exec cat {} +"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
+        for cmd in ("find docs ! -path 'DOCS/*' -type f -exec cat {} +", "find docs ! -name 'SETTLEMENT.md' -type f -exec cat {} +"):
+            with self.subTest(cmd=cmd):  # -path and -name see case: these leave nothing out
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": "find docs ! -iname 'SETTLEMENT.md' -exec cat {} +"}), "allow")
         for cmd in ("find docs ! -path '*legal*' -exec cat {} +", "find docs -not -path 'docs/legal/*' -exec cat {} +",
                     "find docs -path '*/other/*' -exec cat {} +"):
             with self.subTest(cmd=cmd):
@@ -1346,12 +1350,27 @@ class PrivateFiles(HookCase):
         self.assertEqual(self.as_agent("finance", "Glob", {"pattern": "docs/**\x0b"}), "deny")
         self.assertEqual(self.as_agent("finance", "mcp__x__get", {"item": {"filePath": "a\x1fb"}}), "deny")
         self.assertEqual(self.as_agent("finance", "mcp__x__get", {"item": {"body": "a\x1fb"}}), "allow", "not a name")
+        for inp in ({"paths": ["a\x01b"]}, {"files": ["x\x01"]}, {"driveItemId": "01\x02"}, {"target": "a\x0b"}):
+            with self.subTest(inp=ascii(inp)):
+                self.assertEqual(self.as_agent("finance", "mcp__x__get", inp), "deny")
 
     def test_urls_and_ids_without_case_or_encoding(self):
         for inp in ({"url": "https://x.sharepoint.com/sites/legal/nda%2Edocx"}, {"url": "https://X.SharePoint.com/sites/Legal/NDA.docx"},
-                    {"url": "https://x.sharepoint.com/sites/legal/nda%252Edocx"}, {"id": "01itemidabc123"}):
+                    {"url": "https://x.sharepoint.com/sites/legal/nda%252Edocx"}, {"id": "01itemidabc123"},
+                    {"url": "https://x.sharepoint.com/sites//legal/./nda.docx"}, {"url": "https://x.sharepoint.com/sites/x/../legal/nda.docx"}):
             with self.subTest(inp=inp):
                 self.assertEqual(self.as_agent("legal" if "id" in inp else "finance", "mcp__x__get", inp), "deny")
+
+    def test_mcp_paths_through_encoding_and_dots(self):
+        for path in ("docs%2Flegal%2Fsettlement.md", "docs/legal/settlement%2Emd", "docs//legal/settlement.md",
+                     "docs/legal/../legal/settlement.md", "docs/./legal/settlement.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.as_agent("finance", "mcp__fs__read", {"path": path}), "deny")
+        with open(os.path.join(self.repo, "memory", "private.md"), "a", encoding="utf-8") as f:
+            f.write("| https://x.sharepoint.com/sites/legal/Societ\u00e0 nda.docx | legal | NDA | 2026-11-30 |\n")
+        for url in ("https://x.sharepoint.com/sites/legal/Societa%CC%80%20nda.docx", "https://x.sharepoint.com/sites/legal/Societ%C3%A0+nda.docx"):
+            with self.subTest(url=url):
+                self.assertEqual(self.as_agent("finance", "mcp__x__get", {"url": url}), "deny")
 
     def test_path_with_mixed_spellings_in_git_history(self):
         repo = os.path.join(self.repo, "projects", "p")
