@@ -1695,7 +1695,7 @@ def git_shows(args, here, target, names_fed):
     top = git_out(here, "rev-parse", "--show-toplevel")
     if not top:
         return False
-    top = os.path.realpath(top)
+    top = nfc(os.path.realpath(top))  # git prints the name as stored, maybe decomposed
     inside = target.casefold().startswith(top.casefold() + os.sep)
     if not inside:
         return False
@@ -2139,7 +2139,7 @@ def private_violation(tool, inp, who, cwd=None):
         return None
     cwd = nfc(cwd or ROOT)
     inp = nfc_all(inp)
-    blob = json.dumps(inp, ensure_ascii=False)
+    blob = nfc(json.dumps(inp, ensure_ascii=False))  # keys and deep values too
     for target, match, raw in rows:
         if target is None:
             if match in blob:

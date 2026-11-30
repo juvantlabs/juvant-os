@@ -1242,6 +1242,32 @@ class PrivateFiles(HookCase):
                                                {"url": f"https://x.sharepoint.com/sites/legal/{call}.docx"}), "deny")
                 self.assertEqual(self.as_agent("legal", "Read", {"file_path": f}), "allow", "a reader still reads it")
 
+    def test_accented_folder_of_a_git_repository(self):
+        # git prints the folder as stored on disk; the registry may spell it the other way.
+        repo = os.path.join(self.repo, "projects", "citta\u0300")
+        os.makedirs(os.path.join(repo, "notes"))
+        with open(os.path.join(repo, "notes", "terms.md"), "w", encoding="utf-8") as f:
+            f.write("terms")
+        for c in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *c], check=True, capture_output=True)
+        with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+            f.write("# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
+                    "| projects/citt\u00e0/notes/terms.md | legal | terms | 2026-11-30 |\n")
+        ev = {"tool_name": "Bash", "tool_input": {"command": "git log -p"}, "session_id": "s1", "agent_type": "finance", "cwd": repo}
+        rc, out, _ = self.run_hook("limits", ev)
+        self.assertEqual("deny" if rc == 2 else out.get("hookSpecificOutput", {}).get("permissionDecision", "allow"), "deny")
+
+    def test_mcp_names_in_keys_and_deep_values(self):
+        with open(os.path.join(self.repo, "memory", "private.md"), "a", encoding="utf-8") as f:
+            f.write("| ContrattoSociet\u00e0 | legal | terms | 2026-11-30 |\n")
+        name = "ContrattoSocieta\u0300"
+        deep = name
+        for _ in range(25):
+            deep = [deep]
+        self.assertEqual(self.as_agent("finance", "mcp__x__get", {"id": name}), "deny")
+        self.assertEqual(self.as_agent("finance", "mcp__x__get", {"q": deep}), "deny")
+        self.assertEqual(self.as_agent("finance", "mcp__x__get", {name: 1}), "deny")
+
     def test_no_registry_no_rule(self):
         os.remove(os.path.join(self.repo, "memory", "private.md"))
         self.assertEqual(self.as_agent("finance", "Read", {"file_path": "docs/legal/settlement.md"}), "allow")
