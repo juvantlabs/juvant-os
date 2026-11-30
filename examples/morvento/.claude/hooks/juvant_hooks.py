@@ -543,6 +543,36 @@ def mcp_decision(cfg, tool, inp=None):
     return None, None
 
 
+CONTROL_CHAR = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # tab and line feed only
+UNREADABLE_PATH_KEYS = ("file_path", "path", "notebook_path")
+
+
+def unreadable_text(tool, inp):
+    """The first character in this call that the checks below can't read the way the tool will, or "".
+    A NUL anywhere: the shell and the file system cut or drop it, the checks don't. Any other control
+    character in a command or a path, carriage return included: the checks split words and names
+    differently from the shell."""
+    def strings(v, depth=0):
+        if isinstance(v, str):
+            yield v
+        elif depth < 20 and isinstance(v, dict):
+            for x in v.values():
+                yield from strings(x, depth + 1)
+        elif depth < 20 and isinstance(v, list):
+            for x in v:
+                yield from strings(x, depth + 1)
+    for s in strings(inp):
+        if "\x00" in s:
+            return "NUL"
+    fields = [inp.get("command")] if tool == "Bash" else []
+    fields += [inp.get(k) for k in UNREADABLE_PATH_KEYS]
+    for s in fields:
+        m = CONTROL_CHAR.search(s) if isinstance(s, str) else None
+        if m:
+            return f"U+{ord(m.group()):04X}"
+    return ""
+
+
 def texts_to_scan(tool, inp):
     if tool == "Bash":
         return [inp.get("command", "")]
@@ -963,6 +993,10 @@ def cmd_limits():
     inp = ev.get("tool_input") or {}
     if not isinstance(inp, dict):
         inp = {}
+    bad = unreadable_text(tool, inp)
+    if bad:
+        deny(f"juvant-os hard limits: this call has a control character ({bad}) that can't be checked. "
+             "Write it without one: use printf or a file for bytes like these.")
     try:
         cfg = load_config()
     except (OSError, ValueError, KeyError, TypeError, re.error) as e:
