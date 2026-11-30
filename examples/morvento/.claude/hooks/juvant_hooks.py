@@ -23,6 +23,7 @@ import re
 import shlex
 import signal
 import tempfile
+import unicodedata
 import subprocess
 import sys
 import time
@@ -1024,9 +1025,11 @@ def cmd_limits():
             deny(f"juvant-os private file: sed's `e` runs text as a command, which can't be checked against {PRIVATE_REGISTRY}. "
                  "Run the command on its own, or use sed without `e`.")
         if name:
+            # An accented name may be stored in either spelling: a wildcard in place of the accents leaves out both.
+            out = re.sub(r"[^\x00-\x7f]+", "*", nfc(name))
             deny(f"juvant-os private file: this call could show `{name}`, marked private in {PRIVATE_REGISTRY}, and `{who}` "
                  f"isn't among the readers. Nothing else is blocked: repeat it without that file (Grep: glob "
-                 f"`!{name}`; grep: `--exclude={name}`; rg: `-g '!{name}'`; git: `-- . ':(exclude)<its path>'`), in a narrower "
+                 f"`!{out}`; grep: `--exclude={out}`; rg: `-g '!{out}'`; git: `-- . ':(exclude)<its path>'`), in a narrower "
                  "folder, or listing file names only (`grep -l`).")
         deny(f"juvant-os private file: this file is marked private in {PRIVATE_REGISTRY} and `{who}` isn't among "
              f"the readers. Ask the CEO, or someone listed, to pass on what you need.")
@@ -1420,6 +1423,12 @@ PRIVATE_REGISTRY = os.path.join("memory", "private.md")
 SESSION_AGENTS = os.path.join(STATE, "session-agents.json")
 
 
+def nfc(text):
+    """One spelling for a name: macOS file systems treat the composed and decomposed forms of an accented name
+    as the same file, so the private-file checks compare names in the composed form."""
+    return unicodedata.normalize("NFC", text)
+
+
 def private_entries():
     """[(match, allowed set, raw)] from memory/private.md; [] if missing."""
     text = read_text(PRIVATE_REGISTRY) or ""
@@ -1473,7 +1482,7 @@ def private_rows(who):
     for match, allowed, raw in private_entries():
         if who not in allowed:
             is_url = "://" in match or not ("/" in match or "." in os.path.basename(match))
-            out.append((None if is_url else norm_path(match), match, raw))
+            out.append((None if is_url else nfc(norm_path(match)), nfc(match), raw))  # resolved as written
     return out
 
 
@@ -1489,37 +1498,45 @@ def brace_expand(word):
     return out
 
 
-def glob_component(pattern, name):
+def glob_component(pattern, name, sure=False):
+    """True if the pattern matches the name. The name may be stored in either Unicode spelling, and the shell,
+    find and grep match the pattern as written against the stored one. To show a file, matching either spelling
+    is enough; to leave it out (`sure`), the pattern must match both, since the stored one isn't known."""
+    pattern = re.sub(r"\[\^", "[!", pattern)
+    forms = {unicodedata.normalize(f, name) for f in ("NFC", "NFD")}
     try:
-        return fnmatch.fnmatchcase(name, re.sub(r"\[\^", "[!", pattern))
+        if sure:
+            return all(fnmatch.fnmatchcase(n, pattern) for n in forms)
+        return any(fnmatch.fnmatchcase(n, p) for n in forms for p in {pattern, nfc(pattern)})
     except re.error:
-        return True
+        return not sure
 
 
-def glob_parts(pats, names):
+def glob_parts(pats, names, sure=False):
     """Match path components; `**` stands for any number of them."""
     if not pats:
         return not names
     if pats[0] == "**":
-        return any(glob_parts(pats[1:], names[i:]) for i in range(len(names) + 1))
-    return bool(names) and glob_component(pats[0], names[0]) and glob_parts(pats[1:], names[1:])
+        return any(glob_parts(pats[1:], names[i:], sure) for i in range(len(names) + 1))
+    return bool(names) and glob_component(pats[0], names[0], sure) and glob_parts(pats[1:], names[1:], sure)
 
 
-def path_relation(word, here, target):
-    """"file" if this word (wildcards included) names the target, "dir" if a folder above it, else ""."""
+def path_relation(word, here, target, sure=False):
+    """"file" if this word (wildcards included) names the target, "dir" if a folder above it, else "".
+    `sure`: only if it names it whichever spelling the disk has (to leave it out)."""
     best = ""
     for w in brace_expand(word)[:200]:
         w = os.path.expanduser(w)
-        full = os.path.normpath(w if os.path.isabs(w) else os.path.join(here, w))
+        full = os.path.normpath(w if os.path.isabs(w) else os.path.join(here, w))  # as written: realpath follows links
         parts = full.split(os.sep)
         fixed = next((i for i, p in enumerate(parts) if re.search(r"[*?\[]", p)), len(parts))
         # Names are compared without case: macOS file systems usually ignore it.
-        base = os.path.realpath(os.sep.join(parts[:fixed]) or os.sep)
+        base = nfc(os.path.realpath(os.sep.join(parts[:fixed]) or os.sep))
         pats = [p.casefold() for p in base.split(os.sep) if p] + [p.casefold() for p in parts[fixed:]]
         names = [p.casefold() for p in target.split(os.sep) if p]
-        if glob_parts(pats, names):
+        if glob_parts(pats, names, sure):
             return "file"
-        if any(glob_parts(pats, names[:i]) for i in range(len(names))):
+        if any(glob_parts(pats, names[:i], sure) for i in range(len(names))):
             best = "dir"
     return best
 
@@ -1533,15 +1550,15 @@ def globs_select(globs, target, base):
     globs = [g for g in globs if g]
     if not globs:
         return True
-    rel = os.path.relpath(target, base).casefold().split(os.sep)
+    rel = os.path.relpath(target, nfc(base)).casefold().split(os.sep)
     selected = all(g.startswith("!") for g in globs)
     for g in globs:
         neg, body = g.startswith("!"), g.lstrip("!").casefold()
         for b in brace_expand(body):
             b = b.strip("/")
-            hit = glob_parts(b.split("/"), rel) if "/" in b else glob_component(b, rel[-1])
+            hit = glob_parts(b.split("/"), rel, neg) if "/" in b else glob_component(b, rel[-1], neg)
             if neg:  # excluding a folder excludes what is in it
-                hit = hit or any(glob_parts(b.split("/"), rel[:i]) for i in range(1, len(rel)))
+                hit = hit or any(glob_parts(b.split("/"), rel[:i], True) for i in range(1, len(rel)))
             if hit:
                 selected = not neg
     return selected
@@ -1649,10 +1666,10 @@ def grep_shows(verb, args, here, target, piped, names_fed):
     inc = [v.casefold() for o, v in opts if o == "--include"]
     if inc and not any(glob_component(b, name) for v in inc for b in brace_expand(v)):
         return False
-    if any(o == "--exclude" and glob_component(v.casefold(), name) for o, v in opts):
+    if any(o == "--exclude" and glob_component(v.casefold(), name, True) for o, v in opts):
         return False
     above = [p.casefold() for p in os.path.dirname(target).split(os.sep) if p]
-    return not any(o == "--exclude-dir" and any(glob_component(v.strip("/").casefold(), p) for p in above) for o, v in opts)
+    return not any(o == "--exclude-dir" and any(glob_component(v.strip("/").casefold(), p, True) for p in above) for o, v in opts)
 
 
 def git_out(here, *args):
@@ -1675,10 +1692,16 @@ def git_shows(args, here, target, names_fed):
     if sub not in ("grep", "log", "show", "diff", "stash", "archive", "blame", "cat-file", "reflog", "whatchanged",
                    "format-patch"):
         return False
+    if not os.path.isdir(here):  # maybe spelled differently from the folder on disk (Linux keeps both spellings apart)
+        up = here
+        while up != os.path.dirname(up) and not os.path.isdir(up):
+            up = os.path.dirname(up)
+        return up != os.path.dirname(up) and target.casefold().startswith(nfc(up).casefold() + os.sep)  # git can't confirm: shown
     top = git_out(here, "rev-parse", "--show-toplevel")
     if not top:
         return False
-    top = os.path.realpath(top)
+    top_dir = os.path.realpath(top)  # where git runs, as stored
+    top = nfc(top_dir)  # what is compared
     inside = target.casefold().startswith(top.casefold() + os.sep)
     if not inside:
         return False
@@ -1703,16 +1726,20 @@ def git_shows(args, here, target, names_fed):
         paths, plain = onpaths, [w for w in plain if w not in onpaths]
     for w in paths + magic:
         m = re.match(r"^:(?:!|\^|\(exclude\))(/?)(.*)$", w)
-        if m and path_relation(m.group(2) or ".", top if m.group(1) else here, target):
+        if m and path_relation(m.group(2) or ".", top if m.group(1) else here, target, sure=True):
             return False
     wanted = [w for w in paths if not w.startswith((":!", ":^", ":(exclude)"))]
     if wanted and not any(w.startswith(":") or path_relation(w, here, target) for w in wanted):
         return False
     if sub in ("blame", "cat-file"):
         return any(path_relation(w, here, target) == "file" for w in wanted)
-    spec = ":(top,literal,icase)" + os.path.relpath(target, top)
+    rel = os.path.relpath(target, top)
+    # History may hold the name in either spelling (a clone on Linux keeps it as written): ask for both, as written.
+    specs = sorted({":(top,literal,icase)" + unicodedata.normalize(f, rel) for f in ("NFC", "NFD")})
+    raw = ("-c", "core.precomposeunicode=false")
     # Anything git itself can't confirm counts as shown.
-    tracked = git_out(top, "log", "--all", "-1", "--format=%h", "--", spec) != "" or git_out(top, "ls-files", "--", spec) != ""
+    tracked = git_out(top_dir, *raw, "log", "--all", "-1", "--format=%h", "--", *specs) != "" or \
+        git_out(top_dir, *raw, "ls-files", "--", *specs) != ""
     if sub == "grep":
         names = any(f in ("--files-with-matches", "--name-only", "--count", "-q", "--quiet", "-c", "-l", "-L")
                     or re.match(r"^-[a-zA-Z]*[lLcq]", f) for f in flags)
@@ -1735,13 +1762,13 @@ def git_shows(args, here, target, names_fed):
         if not all(REV.match(w) for w in revs):
             return True
         cached = [f for f in flags if f in ("--cached", "--staged")]
-        out = git_out(top, "diff", "--no-ext-diff", "--name-only", *cached, *revs, "--", spec)
+        out = git_out(top_dir, *raw, "diff", "--no-ext-diff", "--name-only", *cached, *revs, "--", *specs)
         return out != ""
     if sub == "show":
         revs = plain or ["HEAD"]
         if not all(REV.match(w) for w in revs):
             return any(not REV.match(w) and ":" not in w for w in revs)
-        return git_out(top, "show", "--no-ext-diff", "--name-only", "--format=", *revs, "--", spec) != ""
+        return git_out(top_dir, *raw, "show", "--no-ext-diff", "--name-only", "--format=", *revs, "--", *specs) != ""
     return True
 
 
@@ -1760,8 +1787,9 @@ def find_shows(args, here, target, names_fed):
     if "-o" not in args and "-or" not in args:
         for i, a in enumerate(args[:-1]):
             if a in ("-name", "-iname"):
-                hit = glob_component(args[i + 1].casefold(), name)
-                if hit == (args[i - 1] in ("!", "-not", "\\!")):
+                negated = args[i - 1] in ("!", "-not", "\\!")
+                hit = glob_component(args[i + 1].casefold(), name, sure=negated)
+                if hit == negated:
                     return False
     return True
 
@@ -1773,7 +1801,7 @@ def copy_shows(verb, args, here, target):
     ex = [a.split("=", 1)[1] for a in args if a.startswith("--exclude=")]
     ex += [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--exclude", "-x")]
     name = os.path.basename(target).casefold()
-    if any(glob_component(os.path.basename(e.rstrip("/")).casefold(), name) for e in ex):
+    if any(glob_component(os.path.basename(e.rstrip("/")).casefold(), name, True) for e in ex):
         return False
     if verb in ("tar", "gtar", "bsdtar"):
         mode = flags + (words[0] if words and not args[0].startswith("-") else "")
@@ -2120,8 +2148,10 @@ def private_violation(tool, inp, who, cwd=None):
     rows = private_rows(who)
     if not rows:
         return None
+    # The call stays as written for every look at the disk (Linux keeps both spellings of a name apart, and a
+    # link has one of them); only the strings compared with a private name are normalized.
     cwd = cwd or ROOT
-    blob = json.dumps(inp, ensure_ascii=False)
+    blob = nfc(json.dumps(inp, ensure_ascii=False))  # keys and deep values too
     for target, match, raw in rows:
         if target is None:
             if match in blob:
@@ -2130,15 +2160,15 @@ def private_violation(tool, inp, who, cwd=None):
         name = os.path.basename(target)
         if tool in ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glob"):
             fp = str(inp.get("path" if tool in ("Grep", "Glob") else "file_path") or inp.get("notebook_path") or "")
-            if fp and (norm_path(fp) == target or path_relation(glob.escape(fp).replace("{", "[{]"), cwd, target) == "file"):
+            if fp and (nfc(norm_path(fp)) == target or path_relation(glob.escape(fp).replace("{", "[{]"), cwd, target) == "file"):
                 return raw, ""
             if tool == "Grep" and grep_tool_shows(inp, cwd, target):
                 return raw, name
         elif tool == "Bash":
             cmd = str(inp.get("command", ""))
-            rel = os.path.relpath(target, os.path.realpath(ROOT))
+            rel = os.path.relpath(target, nfc(os.path.realpath(ROOT)))
             names = [match, target] + ([] if rel.startswith("..") else [rel])
-            literal = cmd
+            literal = nfc(cmd)
             for n in names:  # naming the file to leave it out of a search isn't reading it
                 literal = re.sub(r"(:!|:\^|:\(exclude\)|--exclude[= ]['\"]?|!)/?" + re.escape(n) + r"(?=['\"\s]|$)", "", literal, flags=re.I)
             if any(n.casefold() in literal.casefold() for n in names):
@@ -2932,7 +2962,7 @@ def memory_digest(who="cos"):
     hidden = {t.casefold() for t, _, _ in private_rows(who) if t}
 
     def shown(rel):  # private files stay out of the digest of an agent that can't read them
-        return not hidden or norm_path(rel).casefold() not in hidden
+        return not hidden or nfc(norm_path(rel)).casefold() not in hidden
 
     m = read_text(os.path.join("memory", "map.md")) if shown(os.path.join("memory", "map.md")) else None
     if m:

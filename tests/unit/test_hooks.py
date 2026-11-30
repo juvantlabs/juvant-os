@@ -1221,6 +1221,119 @@ class PrivateFiles(HookCase):
         self.assertEqual(self.as_agent("finance", "Write", {"file_path": "notes.md", "content": "a\x0cb\x1b[0m"}), "allow",
                          "control characters in the content of a file are not a command")
 
+    def test_accented_names_in_either_spelling(self):
+        # macOS opens the composed and the decomposed spelling of a name as the same file.
+        composed, decomposed = "società", "società"
+        for row, call in ((composed, decomposed), (decomposed, composed)):
+            with self.subTest(row=ascii(row)):
+                with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+                    f.write(f"# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
+                            f"| docs/legal/{row}.md | legal | terms | 2026-11-30 |\n"
+                            f"| https://x.sharepoint.com/sites/legal/{row}.docx | legal | NDA | 2026-11-30 |\n")
+                f = f"docs/legal/{call}.md"
+                self.assertEqual(self.as_agent("finance", "Read", {"file_path": f}), "deny")
+                self.assertEqual(self.as_agent("finance", "Read", {"file_path": os.path.join(self.repo, f)}), "deny")
+                self.assertEqual(self.as_agent("finance", "Edit", {"file_path": f, "old_string": "a", "new_string": "b"}), "deny")
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": f"cat {f}"}), "deny")
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": f"cat docs/legal/{call[:4]}*"}), "deny")
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": f"cd docs/legal && cat {call}.md"}), "deny")
+                self.assertEqual(self.as_agent("finance", "Grep", {"pattern": "x", "path": f}), "deny")
+                self.assertEqual(self.as_agent("finance", "mcp__x__fetch",
+                                               {"url": f"https://x.sharepoint.com/sites/legal/{call}.docx"}), "deny")
+                self.assertEqual(self.as_agent("legal", "Read", {"file_path": f}), "allow", "a reader still reads it")
+
+    def test_accented_folder_of_a_git_repository(self):
+        # git prints the folder as stored on disk; the registry may spell it the other way.
+        repo = os.path.join(self.repo, "projects", "citta\u0300")
+        os.makedirs(os.path.join(repo, "notes"))
+        with open(os.path.join(repo, "notes", "terms.md"), "w", encoding="utf-8") as f:
+            f.write("terms")
+        for c in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *c], check=True, capture_output=True)
+        with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+            f.write("# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
+                    "| projects/citt\u00e0/notes/terms.md | legal | terms | 2026-11-30 |\n")
+        for cmd, cwd in (("git log -p", repo), ("cd projects/citt\u00e0 && git log -p", self.repo),
+                         ("cd projects/citta\u0300 && git show HEAD", self.repo)):
+            with self.subTest(cmd=ascii(cmd)):
+                ev = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "s1", "agent_type": "finance", "cwd": cwd}
+                rc, out, _ = self.run_hook("limits", ev)
+                self.assertEqual("deny" if rc == 2 else out.get("hookSpecificOutput", {}).get("permissionDecision", "allow"), "deny")
+        ev = {"tool_name": "Bash", "tool_input": {"command": "cd /nonexistent/x && git log -p"}, "session_id": "s1",
+              "agent_type": "finance", "cwd": self.repo}
+        self.assertEqual(self.run_hook("limits", ev)[0], 0, "a missing folder elsewhere is not the private file")
+
+    def test_name_recorded_decomposed_in_git_history(self):
+        # A clone on Linux records the name as written; macOS git composes what it is asked for.
+        repo = os.path.join(self.repo, "projects", "p")
+        os.makedirs(os.path.join(repo, "notes"))
+        with open(os.path.join(repo, "notes", "societa\u0300.md"), "w", encoding="utf-8") as f:
+            f.write("terms")
+        raw = ["-c", "core.precomposeunicode=false"]
+        for c in (["init", "-q"], raw + ["add", "."], raw + ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *c], check=True, capture_output=True)
+        with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+            f.write("# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
+                    "| projects/p/notes/societ\u00e0.md | legal | terms | 2026-11-30 |\n")
+        for cmd in ("git log -p", "git show HEAD", "git log -p -- notes", "git archive HEAD"):
+            with self.subTest(cmd=cmd):
+                ev = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "s1", "agent_type": "finance", "cwd": repo}
+                rc, out, _ = self.run_hook("limits", ev)
+                self.assertEqual("deny" if rc == 2 else out.get("hookSpecificOutput", {}).get("permissionDecision", "allow"), "deny")
+        ev = {"tool_name": "Bash", "tool_input": {"command": "git log --stat"}, "session_id": "s1", "agent_type": "finance", "cwd": repo}
+        self.assertEqual(self.run_hook("limits", ev)[0], 0, "names only: not the content")
+
+    def test_link_with_an_accented_name(self):
+        # The call is resolved as written: a link's name has one spelling on disk (two folders on Linux).
+        with open(os.path.join(self.repo, "memory", "societ\u00e0.md"), "w", encoding="utf-8") as f:
+            f.write("terms")
+        os.symlink("memory", os.path.join(self.repo, "li\u0300nk"))
+        with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+            f.write("# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
+                    "| memory/societ\u00e0.md | legal | terms | 2026-11-30 |\n")
+        link = "li\u0300nk"
+        for tool, inp in (("Read", {"file_path": os.path.join(self.repo, link, "societ\u00e0.md")}),
+                          ("Bash", {"command": f"cat {link}/societ\u00e0.md"}), ("Bash", {"command": f"cat {link}/*"}),
+                          ("Bash", {"command": f"grep -r terms {link}"}), ("Bash", {"command": f"find {link}/ -exec cat {{}} +"}),
+                          ("Bash", {"command": f"tar cf - {link}/"}),
+                          ("Grep", {"pattern": "terms", "path": os.path.join(self.repo, link), "output_mode": "content"})):
+            with self.subTest(tool=tool, inp=ascii(inp)):
+                self.assertEqual(self.as_agent("finance", tool, inp), "deny")
+
+    def test_wildcards_against_a_name_stored_decomposed(self):
+        # The shell, find and grep match a pattern as written against the name as stored.
+        with open(os.path.join(self.repo, "memory", "societa\u0300.md"), "w", encoding="utf-8") as f:
+            f.write("terms")
+        for row in ("societ\u00e0", "societa\u0300"):
+            with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+                f.write(f"# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n| memory/{row}.md | legal | t | 2026-11-30 |\n")
+            for cmd in ("cat memory/societa*", "grep -r --include=societa* terms memory", "find memory -name societa* -exec cat {} +",
+                        "rg -g societa* terms memory", "cat memory/societ?\u0300.md"):
+                with self.subTest(row=ascii(row), cmd=ascii(cmd)):
+                    self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
+            # Leaving it out must hold whichever spelling is stored: an accented exclusion doesn't count.
+            for cmd in ("grep -r terms memory --exclude=societ\u00e0.md", "find memory ! -name societ\u00e0.md -exec cat {} +"):
+                with self.subTest(row=ascii(row), cmd=ascii(cmd)):
+                    self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
+        _, out, _ = self.run_hook("limits", {"tool_name": "Bash", "tool_input": {"command": "grep -r terms memory"},
+                                             "session_id": "s1", "agent_type": "finance"})
+        self.assertIn("--exclude=societ*.md", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": "grep -r terms memory --exclude=societ*.md"}), "allow",
+                         "the exclusion the message suggests passes")
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": "grep -r terms memory --exclude=*.md"}), "allow",
+                         "an exclusion that holds for both spellings still counts")
+
+    def test_mcp_names_in_keys_and_deep_values(self):
+        with open(os.path.join(self.repo, "memory", "private.md"), "a", encoding="utf-8") as f:
+            f.write("| ContrattoSociet\u00e0 | legal | terms | 2026-11-30 |\n")
+        name = "ContrattoSocieta\u0300"
+        deep = name
+        for _ in range(25):
+            deep = [deep]
+        self.assertEqual(self.as_agent("finance", "mcp__x__get", {"id": name}), "deny")
+        self.assertEqual(self.as_agent("finance", "mcp__x__get", {"q": deep}), "deny")
+        self.assertEqual(self.as_agent("finance", "mcp__x__get", {name: 1}), "deny")
+
     def test_no_registry_no_rule(self):
         os.remove(os.path.join(self.repo, "memory", "private.md"))
         self.assertEqual(self.as_agent("finance", "Read", {"file_path": "docs/legal/settlement.md"}), "allow")
