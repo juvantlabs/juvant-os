@@ -1300,6 +1300,24 @@ class PrivateFiles(HookCase):
             with self.subTest(tool=tool, inp=ascii(inp)):
                 self.assertEqual(self.as_agent("finance", tool, inp), "deny")
 
+    def test_wildcards_against_a_name_stored_decomposed(self):
+        # The shell, find and grep match a pattern as written against the name as stored.
+        with open(os.path.join(self.repo, "memory", "societa\u0300.md"), "w", encoding="utf-8") as f:
+            f.write("terms")
+        for row in ("societ\u00e0", "societa\u0300"):
+            with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+                f.write(f"# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n| memory/{row}.md | legal | t | 2026-11-30 |\n")
+            for cmd in ("cat memory/societa*", "grep -r --include=societa* terms memory", "find memory -name societa* -exec cat {} +",
+                        "rg -g societa* terms memory", "cat memory/societ?\u0300.md"):
+                with self.subTest(row=ascii(row), cmd=ascii(cmd)):
+                    self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
+            # Leaving it out must hold whichever spelling is stored: an accented exclusion doesn't count.
+            for cmd in ("grep -r terms memory --exclude=societ\u00e0.md", "find memory ! -name societ\u00e0.md -exec cat {} +"):
+                with self.subTest(row=ascii(row), cmd=ascii(cmd)):
+                    self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": "grep -r terms memory --exclude=*.md"}), "allow",
+                         "an exclusion that holds for both spellings still counts")
+
     def test_mcp_names_in_keys_and_deep_values(self):
         with open(os.path.join(self.repo, "memory", "private.md"), "a", encoding="utf-8") as f:
             f.write("| ContrattoSociet\u00e0 | legal | terms | 2026-11-30 |\n")

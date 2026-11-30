@@ -1496,24 +1496,32 @@ def brace_expand(word):
     return out
 
 
-def glob_component(pattern, name):
+def glob_component(pattern, name, sure=False):
+    """True if the pattern matches the name. The name may be stored in either Unicode spelling, and the shell,
+    find and grep match the pattern as written against the stored one. To show a file, matching either spelling
+    is enough; to leave it out (`sure`), the pattern must match both, since the stored one isn't known."""
+    pattern = re.sub(r"\[\^", "[!", pattern)
+    forms = {unicodedata.normalize(f, name) for f in ("NFC", "NFD")}
     try:
-        return fnmatch.fnmatchcase(nfc(name), re.sub(r"\[\^", "[!", nfc(pattern)))
+        if sure:
+            return all(fnmatch.fnmatchcase(n, pattern) for n in forms)
+        return any(fnmatch.fnmatchcase(n, p) for n in forms for p in {pattern, nfc(pattern)})
     except re.error:
-        return True
+        return not sure
 
 
-def glob_parts(pats, names):
+def glob_parts(pats, names, sure=False):
     """Match path components; `**` stands for any number of them."""
     if not pats:
         return not names
     if pats[0] == "**":
-        return any(glob_parts(pats[1:], names[i:]) for i in range(len(names) + 1))
-    return bool(names) and glob_component(pats[0], names[0]) and glob_parts(pats[1:], names[1:])
+        return any(glob_parts(pats[1:], names[i:], sure) for i in range(len(names) + 1))
+    return bool(names) and glob_component(pats[0], names[0], sure) and glob_parts(pats[1:], names[1:], sure)
 
 
-def path_relation(word, here, target):
-    """"file" if this word (wildcards included) names the target, "dir" if a folder above it, else ""."""
+def path_relation(word, here, target, sure=False):
+    """"file" if this word (wildcards included) names the target, "dir" if a folder above it, else "".
+    `sure`: only if it names it whichever spelling the disk has (to leave it out)."""
     best = ""
     for w in brace_expand(word)[:200]:
         w = os.path.expanduser(w)
@@ -1524,9 +1532,9 @@ def path_relation(word, here, target):
         base = nfc(os.path.realpath(os.sep.join(parts[:fixed]) or os.sep))
         pats = [p.casefold() for p in base.split(os.sep) if p] + [p.casefold() for p in parts[fixed:]]
         names = [p.casefold() for p in target.split(os.sep) if p]
-        if glob_parts(pats, names):
+        if glob_parts(pats, names, sure):
             return "file"
-        if any(glob_parts(pats, names[:i]) for i in range(len(names))):
+        if any(glob_parts(pats, names[:i], sure) for i in range(len(names))):
             best = "dir"
     return best
 
@@ -1546,9 +1554,9 @@ def globs_select(globs, target, base):
         neg, body = g.startswith("!"), g.lstrip("!").casefold()
         for b in brace_expand(body):
             b = b.strip("/")
-            hit = glob_parts(b.split("/"), rel) if "/" in b else glob_component(b, rel[-1])
+            hit = glob_parts(b.split("/"), rel, neg) if "/" in b else glob_component(b, rel[-1], neg)
             if neg:  # excluding a folder excludes what is in it
-                hit = hit or any(glob_parts(b.split("/"), rel[:i]) for i in range(1, len(rel)))
+                hit = hit or any(glob_parts(b.split("/"), rel[:i], True) for i in range(1, len(rel)))
             if hit:
                 selected = not neg
     return selected
@@ -1656,10 +1664,10 @@ def grep_shows(verb, args, here, target, piped, names_fed):
     inc = [v.casefold() for o, v in opts if o == "--include"]
     if inc and not any(glob_component(b, name) for v in inc for b in brace_expand(v)):
         return False
-    if any(o == "--exclude" and glob_component(v.casefold(), name) for o, v in opts):
+    if any(o == "--exclude" and glob_component(v.casefold(), name, True) for o, v in opts):
         return False
     above = [p.casefold() for p in os.path.dirname(target).split(os.sep) if p]
-    return not any(o == "--exclude-dir" and any(glob_component(v.strip("/").casefold(), p) for p in above) for o, v in opts)
+    return not any(o == "--exclude-dir" and any(glob_component(v.strip("/").casefold(), p, True) for p in above) for o, v in opts)
 
 
 def git_out(here, *args):
@@ -1716,7 +1724,7 @@ def git_shows(args, here, target, names_fed):
         paths, plain = onpaths, [w for w in plain if w not in onpaths]
     for w in paths + magic:
         m = re.match(r"^:(?:!|\^|\(exclude\))(/?)(.*)$", w)
-        if m and path_relation(m.group(2) or ".", top if m.group(1) else here, target):
+        if m and path_relation(m.group(2) or ".", top if m.group(1) else here, target, sure=True):
             return False
     wanted = [w for w in paths if not w.startswith((":!", ":^", ":(exclude)"))]
     if wanted and not any(w.startswith(":") or path_relation(w, here, target) for w in wanted):
@@ -1777,8 +1785,9 @@ def find_shows(args, here, target, names_fed):
     if "-o" not in args and "-or" not in args:
         for i, a in enumerate(args[:-1]):
             if a in ("-name", "-iname"):
-                hit = glob_component(args[i + 1].casefold(), name)
-                if hit == (args[i - 1] in ("!", "-not", "\\!")):
+                negated = args[i - 1] in ("!", "-not", "\\!")
+                hit = glob_component(args[i + 1].casefold(), name, sure=negated)
+                if hit == negated:
                     return False
     return True
 
@@ -1790,7 +1799,7 @@ def copy_shows(verb, args, here, target):
     ex = [a.split("=", 1)[1] for a in args if a.startswith("--exclude=")]
     ex += [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--exclude", "-x")]
     name = os.path.basename(target).casefold()
-    if any(glob_component(os.path.basename(e.rstrip("/")).casefold(), name) for e in ex):
+    if any(glob_component(os.path.basename(e.rstrip("/")).casefold(), name, True) for e in ex):
         return False
     if verb in ("tar", "gtar", "bsdtar"):
         mode = flags + (words[0] if words and not args[0].startswith("-") else "")
