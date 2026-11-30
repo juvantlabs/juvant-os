@@ -1832,12 +1832,11 @@ def stored_path(target):
 def stored_names(target):
     """The target's file name as written in the registry and as stored on disk (case may differ on macOS)."""
     name = os.path.basename(target)
-    out = {name}
     try:
-        out |= {n for n in os.listdir(os.path.dirname(target)) if nfc(n).casefold() == name.casefold()}
+        found = {n for n in os.listdir(os.path.dirname(target)) if nfc(n).casefold() == name.casefold()}
     except OSError:
-        pass
-    return sorted(out)
+        found = set()
+    return sorted(found or {name})  # as stored; as the registry spells it when it isn't there
 
 
 def find_shows(args, here, target, names_fed, grouped=False):
@@ -1858,8 +1857,9 @@ def find_shows(args, here, target, names_fed, grouped=False):
         base = nfc(os.path.realpath(os.path.join(here, os.path.expanduser(r))))
         if target.casefold().startswith(base.casefold() + os.sep):
             rel = os.path.relpath(target, base)
-            printed.append((r.rstrip("/") or "/") + "/" + rel)
-            printed_as_stored.append((r.rstrip("/") or "/") + "/" + os.sep.join(on_disk[-len(rel.split(os.sep)):]))
+            shown = os.path.expanduser(r).rstrip("/") or "/"  # find gets the root after the shell expanded it
+            printed.append(shown + "/" + rel)
+            printed_as_stored.append(shown + "/" + os.sep.join(on_disk[-len(rel.split(os.sep)):]))
     # Groups, alternatives and commas: an exclusion inside may not exclude (`! ( ! -name x )` means x).
     grouped = grouped or any(a in ("-o", "-or", ",", "(", ")", "\\(", "\\)") for a in args) or \
         any(a in ("!", "-not", "\\!") and b in ("!", "-not", "\\!") for a, b in zip(args, args[1:]))
@@ -1872,7 +1872,7 @@ def find_shows(args, here, target, names_fed, grouped=False):
                 names = [name] if fold else stored_names(target)
                 hit = (all if negated else any)(glob_component(pat, n, sure=negated) for n in names)
             elif a in ("-path", "-ipath", "-wholename", "-iwholename"):  # `*` matches `/` too
-                paths = [p.casefold() for p in printed] if fold else printed + printed_as_stored
+                paths = [p.casefold() for p in printed] if fold else printed_as_stored
                 hit = (all if negated else any)(glob_component(pat, p, sure=negated) for p in paths) if paths else not negated
             else:
                 continue
@@ -2231,11 +2231,12 @@ def grep_tool_shows(inp, cwd, target):
 
 def squash_path(text):
     """`a//b`, `a/./b`, `a/x/../b` and `a\\b` written as `a/b`, as a server or file system reads them."""
-    text = text.replace("\\\\", "/")  # a backslash, as JSON writes it
+    # A backslash as JSON writes it, then a quote as JSON writes it, then a backslash decoded from %5C.
+    text = text.replace("\\\\", "/").replace('\\"', '"').replace("\\", "/")
     text = re.sub(r"(?<!:)/{2,}", "/", text)
     text = re.sub(r"/(\./)+", "/", text)
     while True:
-        t = re.sub(r"/(?!\.\.(?:/|$))[^/\"]+/\.\.(?=/|$)", "", text, count=1)
+        t = re.sub(r"/(?!\.\.(?:/|$))(?:(?!\", |\": )[^/])+/\.\.(?=/|$)", "", text, count=1)
         if t == text:
             return text
         text = t

@@ -1365,12 +1365,19 @@ class PrivateFiles(HookCase):
             with self.subTest(inp=inp):
                 self.assertEqual(self.as_agent("legal" if "id" in inp else "finance", "mcp__x__get", inp), "deny")
 
+    def test_find_from_a_home_root(self):
+        rel = os.path.relpath(os.path.join(self.repo, "docs"), os.path.expanduser("~"))
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": f"find ~/{rel} ! -path '~/*' -exec cat {{}} +"}), "deny",
+                         "the shell expands ~ in the root, not in the quoted pattern")
+
     def test_find_with_folder_case_unlike_the_registry(self):
         os.rename(os.path.join(self.repo, "docs", "legal"), os.path.join(self.repo, "docs", "Legal"))
         if not os.path.exists(os.path.join(self.repo, "docs", "legal")):
             self.skipTest("case-sensitive file system: docs/legal is another folder")
         self.assertEqual(self.as_agent("finance", "Bash", {"command": "find docs ! -path 'docs/legal/*' -type f -exec cat {} +"}), "deny")
         self.assertEqual(self.as_agent("finance", "Bash", {"command": "find docs ! -ipath 'docs/legal/*' -type f -exec cat {} +"}), "allow")
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": "find docs ! -path 'docs/Legal/*' -type f -exec cat {} +"}), "allow",
+                         "spelled as on disk, the exclusion holds")
 
     def test_mcp_line_breaks_are_ordinary(self):
         for inp in ({"code": "a\r\nb"}, {"value": "a\rb"}, {"patch": "x\r\n"}):
@@ -1380,7 +1387,7 @@ class PrivateFiles(HookCase):
     def test_mcp_paths_through_encoding_and_dots(self):
         for path in ("docs%2Flegal%2Fsettlement.md", "docs/legal/settlement%2Emd", "docs//legal/settlement.md",
                      "docs/legal/../legal/settlement.md", "docs/./legal/settlement.md", "docs/x y/../legal/settlement.md",
-                     "docs\\legal\\settlement.md"):
+                     "docs\\legal\\settlement.md", "docs%5Clegal%5Csettlement.md", 'docs/a"b/../legal/settlement.md'):
             with self.subTest(path=path):
                 self.assertEqual(self.as_agent("finance", "mcp__fs__read", {"path": path}), "deny")
         with open(os.path.join(self.repo, "memory", "private.md"), "a", encoding="utf-8") as f:
