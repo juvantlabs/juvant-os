@@ -1692,10 +1692,16 @@ def git_shows(args, here, target, names_fed):
     if sub not in ("grep", "log", "show", "diff", "stash", "archive", "blame", "cat-file", "reflog", "whatchanged",
                    "format-patch"):
         return False
+    if not os.path.isdir(here):  # maybe spelled differently from the folder on disk (Linux keeps both spellings apart)
+        up = here
+        while up != os.path.dirname(up) and not os.path.isdir(up):
+            up = os.path.dirname(up)
+        return up != os.path.dirname(up) and target.casefold().startswith(nfc(up).casefold() + os.sep)  # git can't confirm: shown
     top = git_out(here, "rev-parse", "--show-toplevel")
     if not top:
         return False
-    top = nfc(os.path.realpath(top))  # git prints the name as stored, maybe decomposed
+    top_dir = os.path.realpath(top)  # where git runs, as stored
+    top = nfc(top_dir)  # what is compared
     inside = target.casefold().startswith(top.casefold() + os.sep)
     if not inside:
         return False
@@ -1732,8 +1738,8 @@ def git_shows(args, here, target, names_fed):
     specs = sorted({":(top,literal,icase)" + unicodedata.normalize(f, rel) for f in ("NFC", "NFD")})
     raw = ("-c", "core.precomposeunicode=false")
     # Anything git itself can't confirm counts as shown.
-    tracked = git_out(top, *raw, "log", "--all", "-1", "--format=%h", "--", *specs) != "" or \
-        git_out(top, *raw, "ls-files", "--", *specs) != ""
+    tracked = git_out(top_dir, *raw, "log", "--all", "-1", "--format=%h", "--", *specs) != "" or \
+        git_out(top_dir, *raw, "ls-files", "--", *specs) != ""
     if sub == "grep":
         names = any(f in ("--files-with-matches", "--name-only", "--count", "-q", "--quiet", "-c", "-l", "-L")
                     or re.match(r"^-[a-zA-Z]*[lLcq]", f) for f in flags)
@@ -1756,13 +1762,13 @@ def git_shows(args, here, target, names_fed):
         if not all(REV.match(w) for w in revs):
             return True
         cached = [f for f in flags if f in ("--cached", "--staged")]
-        out = git_out(top, *raw, "diff", "--no-ext-diff", "--name-only", *cached, *revs, "--", *specs)
+        out = git_out(top_dir, *raw, "diff", "--no-ext-diff", "--name-only", *cached, *revs, "--", *specs)
         return out != ""
     if sub == "show":
         revs = plain or ["HEAD"]
         if not all(REV.match(w) for w in revs):
             return any(not REV.match(w) and ":" not in w for w in revs)
-        return git_out(top, *raw, "show", "--no-ext-diff", "--name-only", "--format=", *revs, "--", *specs) != ""
+        return git_out(top_dir, *raw, "show", "--no-ext-diff", "--name-only", "--format=", *revs, "--", *specs) != ""
     return True
 
 
@@ -2141,7 +2147,7 @@ def private_violation(tool, inp, who, cwd=None):
     rows = private_rows(who)
     if not rows:
         return None
-    cwd = nfc(cwd or ROOT)
+    cwd = cwd or ROOT  # where commands run, as it is: comparisons normalize on their own
     inp = nfc_all(inp)
     blob = nfc(json.dumps(inp, ensure_ascii=False))  # keys and deep values too
     for target, match, raw in rows:

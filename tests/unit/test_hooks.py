@@ -1253,9 +1253,15 @@ class PrivateFiles(HookCase):
         with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
             f.write("# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
                     "| projects/citt\u00e0/notes/terms.md | legal | terms | 2026-11-30 |\n")
-        ev = {"tool_name": "Bash", "tool_input": {"command": "git log -p"}, "session_id": "s1", "agent_type": "finance", "cwd": repo}
-        rc, out, _ = self.run_hook("limits", ev)
-        self.assertEqual("deny" if rc == 2 else out.get("hookSpecificOutput", {}).get("permissionDecision", "allow"), "deny")
+        for cmd, cwd in (("git log -p", repo), ("cd projects/citt\u00e0 && git log -p", self.repo),
+                         ("cd projects/citta\u0300 && git show HEAD", self.repo)):
+            with self.subTest(cmd=ascii(cmd)):
+                ev = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "s1", "agent_type": "finance", "cwd": cwd}
+                rc, out, _ = self.run_hook("limits", ev)
+                self.assertEqual("deny" if rc == 2 else out.get("hookSpecificOutput", {}).get("permissionDecision", "allow"), "deny")
+        ev = {"tool_name": "Bash", "tool_input": {"command": "cd /nonexistent/x && git log -p"}, "session_id": "s1",
+              "agent_type": "finance", "cwd": self.repo}
+        self.assertEqual(self.run_hook("limits", ev)[0], 0, "a missing folder elsewhere is not the private file")
 
     def test_name_recorded_decomposed_in_git_history(self):
         # A clone on Linux records the name as written; macOS git composes what it is asked for.
