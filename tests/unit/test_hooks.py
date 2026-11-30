@@ -1323,6 +1323,52 @@ class PrivateFiles(HookCase):
         self.assertEqual(self.as_agent("finance", "Bash", {"command": "grep -r terms memory --exclude=*.md"}), "allow",
                          "an exclusion that holds for both spellings still counts")
 
+    def test_find_by_path(self):
+        f = "docs/legal/settlement.md"
+        for cmd in ("find docs -path '*legal*' -exec cat {} +", "find . -ipath '*/LEGAL/*' -exec cat {} +",
+                    "find docs ! -path '*/other/*' -exec cat {} +", "find docs -not -wholename 'docs/legal/x*' -exec cat {} +"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
+        for cmd in ("find docs ! -path '*legal*' -exec cat {} +", "find docs -not -path 'docs/legal/*' -exec cat {} +",
+                    "find docs -path '*/other/*' -exec cat {} +"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "allow", f"{f} is left out")
+
+    def test_spaces_the_shell_reads_differently(self):
+        for ch in ("\xa0", "\x85", "\u2028", "\u3000", "\u2009"):
+            with self.subTest(ch=ascii(ch)):
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": f"grep -r terms docs --exclude=settlement.md{ch}x"}), "deny")
+        self.assertEqual(self.as_agent("finance", "Write", {"file_path": "notes.md", "content": "a\xa0b"}), "allow",
+                         "in a file's content they are text")
+
+    def test_control_characters_in_globs_and_mcp_names(self):
+        self.assertEqual(self.as_agent("finance", "Grep", {"pattern": "x", "glob": "*.md\x07"}), "deny")
+        self.assertEqual(self.as_agent("finance", "Glob", {"pattern": "docs/**\x0b"}), "deny")
+        self.assertEqual(self.as_agent("finance", "mcp__x__get", {"item": {"filePath": "a\x1fb"}}), "deny")
+        self.assertEqual(self.as_agent("finance", "mcp__x__get", {"item": {"body": "a\x1fb"}}), "allow", "not a name")
+
+    def test_urls_and_ids_without_case_or_encoding(self):
+        for inp in ({"url": "https://x.sharepoint.com/sites/legal/nda%2Edocx"}, {"url": "https://X.SharePoint.com/sites/Legal/NDA.docx"},
+                    {"url": "https://x.sharepoint.com/sites/legal/nda%252Edocx"}, {"id": "01itemidabc123"}):
+            with self.subTest(inp=inp):
+                self.assertEqual(self.as_agent("legal" if "id" in inp else "finance", "mcp__x__get", inp), "deny")
+
+    def test_path_with_mixed_spellings_in_git_history(self):
+        repo = os.path.join(self.repo, "projects", "p")
+        os.makedirs(os.path.join(repo, "citt\u00e0"))
+        with open(os.path.join(repo, "citt\u00e0", "societa\u0300.md"), "w", encoding="utf-8") as f:
+            f.write("terms")
+        raw = ["-c", "core.precomposeunicode=false"]
+        for c in (["init", "-q"], raw + ["add", "."], raw + ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *c], check=True, capture_output=True)
+        with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+            f.write("# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
+                    "| projects/p/citt\u00e0/societ\u00e0.md | legal | terms | 2026-11-30 |\n")
+        for cmd in ("git log -p", "git show HEAD"):
+            with self.subTest(cmd=cmd):
+                ev = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "s1", "agent_type": "finance", "cwd": repo}
+                self.assertEqual(self.run_hook("limits", ev)[0], 2)
+
     def test_mcp_names_in_keys_and_deep_values(self):
         with open(os.path.join(self.repo, "memory", "private.md"), "a", encoding="utf-8") as f:
             f.write("| ContrattoSociet\u00e0 | legal | terms | 2026-11-30 |\n")

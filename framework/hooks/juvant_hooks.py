@@ -24,6 +24,7 @@ import shlex
 import signal
 import tempfile
 import unicodedata
+import urllib.parse
 import subprocess
 import sys
 import time
@@ -545,7 +546,10 @@ def mcp_decision(cfg, tool, inp=None):
 
 
 CONTROL_CHAR = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # tab and line feed only
+# Python splits words on these, the shell doesn't (and the reverse for none): a command with one can't be read alike.
+ODD_SPACE = re.compile("[\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
 UNREADABLE_PATH_KEYS = ("file_path", "path", "notebook_path")
+MCP_PATH_KEY = re.compile(r"(path|paths|uri|url|file|filename|folder|dir|directory|name)$", re.I)
 
 
 def unreadable_text(tool, inp):
@@ -565,8 +569,28 @@ def unreadable_text(tool, inp):
     for s in strings(inp):
         if "\x00" in s:
             return "NUL"
+    if tool == "Bash":
+        m = ODD_SPACE.search(str(inp.get("command") or ""))
+        if m:
+            return f"U+{ord(m.group()):04X}"
     fields = [inp.get("command")] if tool == "Bash" else []
     fields += [inp.get(k) for k in UNREADABLE_PATH_KEYS]
+    if tool == "Grep":
+        fields.append(inp.get("glob"))
+    if tool == "Glob":
+        fields.append(inp.get("pattern"))
+    if tool.startswith("mcp__"):  # names of files and places, at any depth
+        def named(v, depth=0):
+            if depth < 20 and isinstance(v, dict):
+                for k, x in v.items():
+                    if isinstance(x, str) and MCP_PATH_KEY.search(str(k)):
+                        yield x
+                    else:
+                        yield from named(x, depth + 1)
+            elif depth < 20 and isinstance(v, list):
+                for x in v:
+                    yield from named(x, depth + 1)
+        fields += list(named(inp))
     for s in fields:
         m = CONTROL_CHAR.search(s) if isinstance(s, str) else None
         if m:
@@ -1672,6 +1696,16 @@ def grep_shows(verb, args, here, target, piped, names_fed):
     return not any(o == "--exclude-dir" and any(glob_component(v.strip("/").casefold(), p, True) for p in above) for o, v in opts)
 
 
+def spellings(rel, cap=64):
+    """Every way to spell this path with each accented component composed or decomposed (git history keeps a
+    name as it was written, and a path may mix both)."""
+    out = [""]
+    for part in rel.split(os.sep):
+        forms = sorted({unicodedata.normalize(f, part) for f in ("NFC", "NFD")})
+        out = [(o + os.sep if o else "") + f for o in out for f in forms][:cap]
+    return out
+
+
 def git_out(here, *args):
     try:
         p = subprocess.run(["git", "-C", here, "--no-optional-locks", *args], capture_output=True, text=True, timeout=5)
@@ -1735,7 +1769,7 @@ def git_shows(args, here, target, names_fed):
         return any(path_relation(w, here, target) == "file" for w in wanted)
     rel = os.path.relpath(target, top)
     # History may hold the name in either spelling (a clone on Linux keeps it as written): ask for both, as written.
-    specs = sorted({":(top,literal,icase)" + unicodedata.normalize(f, rel) for f in ("NFC", "NFD")})
+    specs = [":(top,literal,icase)" + p for p in spellings(rel)]
     raw = ("-c", "core.precomposeunicode=false")
     # Anything git itself can't confirm counts as shown.
     tracked = git_out(top_dir, *raw, "log", "--all", "-1", "--format=%h", "--", *specs) != "" or \
@@ -1784,13 +1818,23 @@ def find_shows(args, here, target, names_fed):
     if not names_fed and not any(os.path.basename((args[i + 1:i + 2] or [""])[0]) not in NAME_ONLY for i in runs):
         return False
     name = os.path.basename(target).casefold()
+    printed = []  # the target's path as find prints it, from each root that holds it
+    for r in roots or ["."]:
+        base = nfc(os.path.realpath(os.path.join(here, os.path.expanduser(r))))
+        if target.casefold().startswith(base.casefold() + os.sep):
+            printed.append((r.rstrip("/") or "/") + "/" + os.path.relpath(target, base))
     if "-o" not in args and "-or" not in args:
         for i, a in enumerate(args[:-1]):
+            negated = args[i - 1] in ("!", "-not", "\\!")
             if a in ("-name", "-iname"):
-                negated = args[i - 1] in ("!", "-not", "\\!")
                 hit = glob_component(args[i + 1].casefold(), name, sure=negated)
-                if hit == negated:
-                    return False
+            elif a in ("-path", "-ipath", "-wholename", "-iwholename"):  # `*` matches `/` too
+                hit = (all if negated else any)(glob_component(args[i + 1].casefold(), p.casefold(), sure=negated)
+                                                for p in printed) if printed else not negated
+            else:
+                continue
+            if hit == negated:
+                return False
     return True
 
 
@@ -2152,11 +2196,15 @@ def private_violation(tool, inp, who, cwd=None):
     # link has one of them); only the strings compared with a private name are normalized.
     cwd = cwd or ROOT
     blob = nfc(json.dumps(inp, ensure_ascii=False))  # keys and deep values too
+    plain = blob.casefold()
+    for _ in range(3):  # %2E, %252E…: what a server decodes
+        plain = urllib.parse.unquote_plus(plain)
     for target, match, raw in rows:
-        if target is None:
-            if match in blob:
+        if target is None:  # a URL or an id: found in the text, without case or percent-encoding
+            m = urllib.parse.unquote_plus(match.casefold())
+            if match in blob or m in plain:
                 return raw, ""
-            continue  # an id, not a path: exact
+            continue
         name = os.path.basename(target)
         if tool in ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glob"):
             fp = str(inp.get("path" if tool in ("Grep", "Glob") else "file_path") or inp.get("notebook_path") or "")
