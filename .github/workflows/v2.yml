@@ -21,3 +21,12 @@ jobs:
           pip install --quiet pyyaml
       - name: Lint, FILES check, unit tests
         run: bash tests/run.sh
+  macos-system-python:  # the python3 macOS ships runs the hooks on many adopters' Macs
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python tests with /usr/bin/python3
+        run: |
+          /usr/bin/python3 --version
+          /usr/bin/python3 -m pip install --quiet --user pyyaml
+          /usr/bin/python3 -m unittest discover -s tests/unit -p 'test_*.py'
