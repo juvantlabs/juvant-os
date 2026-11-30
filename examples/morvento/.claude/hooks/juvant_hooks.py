@@ -1025,9 +1025,11 @@ def cmd_limits():
             deny(f"juvant-os private file: sed's `e` runs text as a command, which can't be checked against {PRIVATE_REGISTRY}. "
                  "Run the command on its own, or use sed without `e`.")
         if name:
+            # An accented name may be stored in either spelling: a wildcard in place of the accents leaves out both.
+            out = re.sub(r"[^\x00-\x7f]+", "*", nfc(name))
             deny(f"juvant-os private file: this call could show `{name}`, marked private in {PRIVATE_REGISTRY}, and `{who}` "
                  f"isn't among the readers. Nothing else is blocked: repeat it without that file (Grep: glob "
-                 f"`!{name}`; grep: `--exclude={name}`; rg: `-g '!{name}'`; git: `-- . ':(exclude)<its path>'`), in a narrower "
+                 f"`!{out}`; grep: `--exclude={out}`; rg: `-g '!{out}'`; git: `-- . ':(exclude)<its path>'`), in a narrower "
                  "folder, or listing file names only (`grep -l`).")
         deny(f"juvant-os private file: this file is marked private in {PRIVATE_REGISTRY} and `{who}` isn't among "
              f"the readers. Ask the CEO, or someone listed, to pass on what you need.")

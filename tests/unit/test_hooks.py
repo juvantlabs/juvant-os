@@ -1315,6 +1315,11 @@ class PrivateFiles(HookCase):
             for cmd in ("grep -r terms memory --exclude=societ\u00e0.md", "find memory ! -name societ\u00e0.md -exec cat {} +"):
                 with self.subTest(row=ascii(row), cmd=ascii(cmd)):
                     self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
+        _, out, _ = self.run_hook("limits", {"tool_name": "Bash", "tool_input": {"command": "grep -r terms memory"},
+                                             "session_id": "s1", "agent_type": "finance"})
+        self.assertIn("--exclude=societ*.md", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": "grep -r terms memory --exclude=societ*.md"}), "allow",
+                         "the exclusion the message suggests passes")
         self.assertEqual(self.as_agent("finance", "Bash", {"command": "grep -r terms memory --exclude=*.md"}), "allow",
                          "an exclusion that holds for both spellings still counts")
 
