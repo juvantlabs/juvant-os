@@ -14,16 +14,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          # The last one is the default. 3.9 is the python3 macOS ships, which runs the hooks on many Macs.
-          python-version: |
-            3.9
-            3.12
+          python-version: '3.12'
       - name: Tools
         run: |
           sudo apt-get install -y shellcheck jq
           pip install --quiet pyyaml
-          python3.9 -m pip install --quiet pyyaml
       - name: Lint, FILES check, unit tests
         run: bash tests/run.sh
-      - name: Python tests on Python 3.9
-        run: python3.9 -m unittest discover -s tests/unit -p 'test_*.py'
+  macos-system-python:  # the python3 macOS ships runs the hooks on many adopters' Macs
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python tests with /usr/bin/python3
+        run: |
+          /usr/bin/python3 --version
+          /usr/bin/python3 -m pip install --quiet --user pyyaml
+          /usr/bin/python3 -m unittest discover -s tests/unit -p 'test_*.py'
