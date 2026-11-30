@@ -1427,16 +1427,6 @@ def nfc(text):
     return unicodedata.normalize("NFC", text)
 
 
-def nfc_all(v, depth=0):
-    if isinstance(v, str):
-        return nfc(v)
-    if depth < 20 and isinstance(v, dict):
-        return {k: nfc_all(x, depth + 1) for k, x in v.items()}
-    if depth < 20 and isinstance(v, list):
-        return [nfc_all(x, depth + 1) for x in v]
-    return v
-
-
 def private_entries():
     """[(match, allowed set, raw)] from memory/private.md; [] if missing."""
     text = read_text(PRIVATE_REGISTRY) or ""
@@ -1447,7 +1437,7 @@ def private_entries():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if len(cells) < 2 or not cells[0] or set(cells[0]) <= set("-: ") or cells[0].lower() in ("file", "path"):
             continue
-        match = nfc(cells[0].strip("`").strip())
+        match = cells[0].strip("`").strip()
         allowed = {a.strip().lower() for a in re.split(r"[,;\s]+", cells[1]) if a.strip()}
         out.append((match, allowed, line.strip()))
     return out
@@ -1490,7 +1480,7 @@ def private_rows(who):
     for match, allowed, raw in private_entries():
         if who not in allowed:
             is_url = "://" in match or not ("/" in match or "." in os.path.basename(match))
-            out.append((None if is_url else nfc(norm_path(match)), match, raw))
+            out.append((None if is_url else nfc(norm_path(match)), nfc(match), raw))  # resolved as written
     return out
 
 
@@ -1508,7 +1498,7 @@ def brace_expand(word):
 
 def glob_component(pattern, name):
     try:
-        return fnmatch.fnmatchcase(name, re.sub(r"\[\^", "[!", pattern))
+        return fnmatch.fnmatchcase(nfc(name), re.sub(r"\[\^", "[!", nfc(pattern)))
     except re.error:
         return True
 
@@ -1527,7 +1517,7 @@ def path_relation(word, here, target):
     best = ""
     for w in brace_expand(word)[:200]:
         w = os.path.expanduser(w)
-        full = nfc(os.path.normpath(w if os.path.isabs(w) else os.path.join(here, w)))
+        full = os.path.normpath(w if os.path.isabs(w) else os.path.join(here, w))  # as written: realpath follows links
         parts = full.split(os.sep)
         fixed = next((i for i, p in enumerate(parts) if re.search(r"[*?\[]", p)), len(parts))
         # Names are compared without case: macOS file systems usually ignore it.
@@ -2147,8 +2137,9 @@ def private_violation(tool, inp, who, cwd=None):
     rows = private_rows(who)
     if not rows:
         return None
-    cwd = cwd or ROOT  # where commands run, as it is: comparisons normalize on their own
-    inp = nfc_all(inp)
+    # The call stays as written for every look at the disk (Linux keeps both spellings of a name apart, and a
+    # link has one of them); only the strings compared with a private name are normalized.
+    cwd = cwd or ROOT
     blob = nfc(json.dumps(inp, ensure_ascii=False))  # keys and deep values too
     for target, match, raw in rows:
         if target is None:
@@ -2166,7 +2157,7 @@ def private_violation(tool, inp, who, cwd=None):
             cmd = str(inp.get("command", ""))
             rel = os.path.relpath(target, nfc(os.path.realpath(ROOT)))
             names = [match, target] + ([] if rel.startswith("..") else [rel])
-            literal = cmd
+            literal = nfc(cmd)
             for n in names:  # naming the file to leave it out of a search isn't reading it
                 literal = re.sub(r"(:!|:\^|:\(exclude\)|--exclude[= ]['\"]?|!)/?" + re.escape(n) + r"(?=['\"\s]|$)", "", literal, flags=re.I)
             if any(n.casefold() in literal.casefold() for n in names):

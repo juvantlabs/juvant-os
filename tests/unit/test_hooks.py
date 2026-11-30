@@ -1283,6 +1283,23 @@ class PrivateFiles(HookCase):
         ev = {"tool_name": "Bash", "tool_input": {"command": "git log --stat"}, "session_id": "s1", "agent_type": "finance", "cwd": repo}
         self.assertEqual(self.run_hook("limits", ev)[0], 0, "names only: not the content")
 
+    def test_link_with_an_accented_name(self):
+        # The call is resolved as written: a link's name has one spelling on disk (two folders on Linux).
+        with open(os.path.join(self.repo, "memory", "societ\u00e0.md"), "w", encoding="utf-8") as f:
+            f.write("terms")
+        os.symlink("memory", os.path.join(self.repo, "li\u0300nk"))
+        with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+            f.write("# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
+                    "| memory/societ\u00e0.md | legal | terms | 2026-11-30 |\n")
+        link = "li\u0300nk"
+        for tool, inp in (("Read", {"file_path": os.path.join(self.repo, link, "societ\u00e0.md")}),
+                          ("Bash", {"command": f"cat {link}/societ\u00e0.md"}), ("Bash", {"command": f"cat {link}/*"}),
+                          ("Bash", {"command": f"grep -r terms {link}"}), ("Bash", {"command": f"find {link}/ -exec cat {{}} +"}),
+                          ("Bash", {"command": f"tar cf - {link}/"}),
+                          ("Grep", {"pattern": "terms", "path": os.path.join(self.repo, link), "output_mode": "content"})):
+            with self.subTest(tool=tool, inp=ascii(inp)):
+                self.assertEqual(self.as_agent("finance", tool, inp), "deny")
+
     def test_mcp_names_in_keys_and_deep_values(self):
         with open(os.path.join(self.repo, "memory", "private.md"), "a", encoding="utf-8") as f:
             f.write("| ContrattoSociet\u00e0 | legal | terms | 2026-11-30 |\n")
