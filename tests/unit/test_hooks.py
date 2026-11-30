@@ -1221,6 +1221,27 @@ class PrivateFiles(HookCase):
         self.assertEqual(self.as_agent("finance", "Write", {"file_path": "notes.md", "content": "a\x0cb\x1b[0m"}), "allow",
                          "control characters in the content of a file are not a command")
 
+    def test_accented_names_in_either_spelling(self):
+        # macOS opens the composed and the decomposed spelling of a name as the same file.
+        composed, decomposed = "società", "società"
+        for row, call in ((composed, decomposed), (decomposed, composed)):
+            with self.subTest(row=ascii(row)):
+                with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+                    f.write(f"# Private files\n\n| File | Readers | Why | Added |\n|---|---|---|---|\n"
+                            f"| docs/legal/{row}.md | legal | terms | 2026-11-30 |\n"
+                            f"| https://x.sharepoint.com/sites/legal/{row}.docx | legal | NDA | 2026-11-30 |\n")
+                f = f"docs/legal/{call}.md"
+                self.assertEqual(self.as_agent("finance", "Read", {"file_path": f}), "deny")
+                self.assertEqual(self.as_agent("finance", "Read", {"file_path": os.path.join(self.repo, f)}), "deny")
+                self.assertEqual(self.as_agent("finance", "Edit", {"file_path": f, "old_string": "a", "new_string": "b"}), "deny")
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": f"cat {f}"}), "deny")
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": f"cat docs/legal/{call[:4]}*"}), "deny")
+                self.assertEqual(self.as_agent("finance", "Bash", {"command": f"cd docs/legal && cat {call}.md"}), "deny")
+                self.assertEqual(self.as_agent("finance", "Grep", {"pattern": "x", "path": f}), "deny")
+                self.assertEqual(self.as_agent("finance", "mcp__x__fetch",
+                                               {"url": f"https://x.sharepoint.com/sites/legal/{call}.docx"}), "deny")
+                self.assertEqual(self.as_agent("legal", "Read", {"file_path": f}), "allow", "a reader still reads it")
+
     def test_no_registry_no_rule(self):
         os.remove(os.path.join(self.repo, "memory", "private.md"))
         self.assertEqual(self.as_agent("finance", "Read", {"file_path": "docs/legal/settlement.md"}), "allow")

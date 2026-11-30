@@ -23,6 +23,7 @@ import re
 import shlex
 import signal
 import tempfile
+import unicodedata
 import subprocess
 import sys
 import time
@@ -1420,6 +1421,22 @@ PRIVATE_REGISTRY = os.path.join("memory", "private.md")
 SESSION_AGENTS = os.path.join(STATE, "session-agents.json")
 
 
+def nfc(text):
+    """One spelling for a name: macOS file systems treat the composed and decomposed forms of an accented name
+    as the same file, so the private-file checks compare names in the composed form."""
+    return unicodedata.normalize("NFC", text)
+
+
+def nfc_all(v, depth=0):
+    if isinstance(v, str):
+        return nfc(v)
+    if depth < 20 and isinstance(v, dict):
+        return {k: nfc_all(x, depth + 1) for k, x in v.items()}
+    if depth < 20 and isinstance(v, list):
+        return [nfc_all(x, depth + 1) for x in v]
+    return v
+
+
 def private_entries():
     """[(match, allowed set, raw)] from memory/private.md; [] if missing."""
     text = read_text(PRIVATE_REGISTRY) or ""
@@ -1430,7 +1447,7 @@ def private_entries():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if len(cells) < 2 or not cells[0] or set(cells[0]) <= set("-: ") or cells[0].lower() in ("file", "path"):
             continue
-        match = cells[0].strip("`").strip()
+        match = nfc(cells[0].strip("`").strip())
         allowed = {a.strip().lower() for a in re.split(r"[,;\s]+", cells[1]) if a.strip()}
         out.append((match, allowed, line.strip()))
     return out
@@ -1473,7 +1490,7 @@ def private_rows(who):
     for match, allowed, raw in private_entries():
         if who not in allowed:
             is_url = "://" in match or not ("/" in match or "." in os.path.basename(match))
-            out.append((None if is_url else norm_path(match), match, raw))
+            out.append((None if is_url else nfc(norm_path(match)), match, raw))
     return out
 
 
@@ -1510,11 +1527,11 @@ def path_relation(word, here, target):
     best = ""
     for w in brace_expand(word)[:200]:
         w = os.path.expanduser(w)
-        full = os.path.normpath(w if os.path.isabs(w) else os.path.join(here, w))
+        full = nfc(os.path.normpath(w if os.path.isabs(w) else os.path.join(here, w)))
         parts = full.split(os.sep)
         fixed = next((i for i, p in enumerate(parts) if re.search(r"[*?\[]", p)), len(parts))
         # Names are compared without case: macOS file systems usually ignore it.
-        base = os.path.realpath(os.sep.join(parts[:fixed]) or os.sep)
+        base = nfc(os.path.realpath(os.sep.join(parts[:fixed]) or os.sep))
         pats = [p.casefold() for p in base.split(os.sep) if p] + [p.casefold() for p in parts[fixed:]]
         names = [p.casefold() for p in target.split(os.sep) if p]
         if glob_parts(pats, names):
@@ -1533,7 +1550,7 @@ def globs_select(globs, target, base):
     globs = [g for g in globs if g]
     if not globs:
         return True
-    rel = os.path.relpath(target, base).casefold().split(os.sep)
+    rel = os.path.relpath(target, nfc(base)).casefold().split(os.sep)
     selected = all(g.startswith("!") for g in globs)
     for g in globs:
         neg, body = g.startswith("!"), g.lstrip("!").casefold()
@@ -2120,7 +2137,8 @@ def private_violation(tool, inp, who, cwd=None):
     rows = private_rows(who)
     if not rows:
         return None
-    cwd = cwd or ROOT
+    cwd = nfc(cwd or ROOT)
+    inp = nfc_all(inp)
     blob = json.dumps(inp, ensure_ascii=False)
     for target, match, raw in rows:
         if target is None:
@@ -2130,13 +2148,13 @@ def private_violation(tool, inp, who, cwd=None):
         name = os.path.basename(target)
         if tool in ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glob"):
             fp = str(inp.get("path" if tool in ("Grep", "Glob") else "file_path") or inp.get("notebook_path") or "")
-            if fp and (norm_path(fp) == target or path_relation(glob.escape(fp).replace("{", "[{]"), cwd, target) == "file"):
+            if fp and (nfc(norm_path(fp)) == target or path_relation(glob.escape(fp).replace("{", "[{]"), cwd, target) == "file"):
                 return raw, ""
             if tool == "Grep" and grep_tool_shows(inp, cwd, target):
                 return raw, name
         elif tool == "Bash":
             cmd = str(inp.get("command", ""))
-            rel = os.path.relpath(target, os.path.realpath(ROOT))
+            rel = os.path.relpath(target, nfc(os.path.realpath(ROOT)))
             names = [match, target] + ([] if rel.startswith("..") else [rel])
             literal = cmd
             for n in names:  # naming the file to leave it out of a search isn't reading it
@@ -2932,7 +2950,7 @@ def memory_digest(who="cos"):
     hidden = {t.casefold() for t, _, _ in private_rows(who) if t}
 
     def shown(rel):  # private files stay out of the digest of an agent that can't read them
-        return not hidden or norm_path(rel).casefold() not in hidden
+        return not hidden or nfc(norm_path(rel)).casefold() not in hidden
 
     m = read_text(os.path.join("memory", "map.md")) if shown(os.path.join("memory", "map.md")) else None
     if m:
