@@ -70,11 +70,11 @@ class NestedAndSlow(HookCase):
                     "uniq a .claude/x", "git diff --output=.claude/x", "tree -o .claude/x", "GIT_EXTERNAL_DIFF='touch .claude/x' git diff",
                     f"python3 - <<'E'\ns = ' # '; open('.claude/x', 'w')\nE", "touch .c\\laude/x", "touch .cla''ude/x",
                     f'echo "$\\\n({w})"', "find .claude -fprint .claude/x",
-                    f"cat <<E$x\nE$x\n{w}\nE", f"cat <<E\\\nF\nEF\n{w}\nE", f"cat <<'a\"b'\na\"b\n{w}\nab", f"cat <<E\r\nE\r\n{w}\nE",
+                    f"cat <<E$x\nE$x\n{w}\nE", f"cat <<E\\\nF\nEF\n{w}\nE", f"cat <<'a\"b'\na\"b\n{w}\nab",
                     f"cat <<EF\nE\\\nF\n{w}\nEF", f"echo $[1<<E ]\n{w}\nE", f"NULLCMD=sh; <<'E'\n{w}\nE",
                     f"cat >> .git/config <<'E'\n[diff]\n external = {w}\nE\ngit diff", f"cp /bin/ls ./cat; cat > ./cat <<'E'\n{w}\nE\n./cat",
                     "sed -n '/[]/]/p;w .claude/x' README.md", "sed -n 'w./.claude/x' README.md", f"echo ${{x:-<({w})}}",
-                    "curl -so.claude/x URL", "sort -o.claude/x README.md", "tar xf a.tar -C.claude", f"echo hi \r# ; {w}",
+                    "curl -so.claude/x URL", "sort -o.claude/x README.md", "tar xf a.tar -C.claude",
                     f"echo '{w}' | {{ sh; }}", f"echo '{w}' | (sh)", f"echo '{w}' | if true; then sh; fi", f"echo '{w}' | nice sh",
                     f"echo '{w}' | awk '{{system($0)}}'", f"echo '{w}' | tee >(sh)", "printf '+++ .claude/x' | git apply",
                     f"echo '{w}' | while read x; do sh -c \"$x\"; done", "echo .claude/y | xargs uniq README.md",
@@ -1206,7 +1206,9 @@ class PrivateFiles(HookCase):
     def test_a_call_that_cannot_be_checked_is_denied(self):
         # The shell cuts or drops these bytes; the checks must not read the call differently.
         for cmd in ("cat a\0b", "cat docs/legal/sett*\0x", "cat docs/legal/settlement.m?\0", "cat docs/le\0gal/settlement.md",
-                    "cat docs/legal/settle\x0bment.md", "cat docs/legal/\x1fsettlement.md", "echo hi\x7f"):
+                    "cat docs/legal/settle\x0bment.md", "cat docs/legal/\x1fsettlement.md", "echo hi\x7f",
+                    "grep -r terms docs --exclude=settlement.md\rx", "grep -r terms docs --exclude=settlement.md\r",
+                    "cat <<E\r\nE\r\ntouch .claude/x\nE", "echo hi \r# ; touch .claude/x"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.as_agent("finance", "Bash", {"command": cmd}), "deny")
                 self.assertEqual(self.as_agent(None, "Bash", {"command": cmd}), "deny", "the CEO's session too")
@@ -1215,7 +1217,7 @@ class PrivateFiles(HookCase):
         self.assertEqual(self.as_agent("finance", "mcp__x__y", {"q": {"items": ["a\0b"]}}), "deny")
 
     def test_ordinary_whitespace_is_not_a_control_character(self):
-        self.assertEqual(self.as_agent("finance", "Bash", {"command": "echo a\tb\r\necho c"}), "allow")
+        self.assertEqual(self.as_agent("finance", "Bash", {"command": "echo a\tb\necho c"}), "allow")
         self.assertEqual(self.as_agent("finance", "Write", {"file_path": "notes.md", "content": "a\x0cb\x1b[0m"}), "allow",
                          "control characters in the content of a file are not a command")
 

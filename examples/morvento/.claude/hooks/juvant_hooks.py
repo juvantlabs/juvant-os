@@ -543,14 +543,15 @@ def mcp_decision(cfg, tool, inp=None):
     return None, None
 
 
-CONTROL_CHAR = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+CONTROL_CHAR = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # tab and line feed only
 UNREADABLE_PATH_KEYS = ("file_path", "path", "notebook_path")
 
 
 def unreadable_text(tool, inp):
     """The first character in this call that the checks below can't read the way the tool will, or "".
     A NUL anywhere: the shell and the file system cut or drop it, the checks don't. Any other control
-    character in a command or a path: the checks split words and names differently from the shell."""
+    character in a command or a path, carriage return included: the checks split words and names
+    differently from the shell."""
     def strings(v, depth=0):
         if isinstance(v, str):
             yield v
