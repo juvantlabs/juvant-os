@@ -1030,11 +1030,28 @@ REQUIRED_ARGS = {
     "Write": (("file_path", str), ("content", str)),
     "Edit": (("file_path", str), ("old_string", str), ("new_string", str)),
     "MultiEdit": (("file_path", str), ("edits", list)),
-    "NotebookEdit": (("notebook_path", str),),
+    "NotebookEdit": (("notebook_path", str), ("new_source", str)),
     "Grep": (("pattern", str),),
     "Glob": (("pattern", str),),
 }
 FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit")
+# The text each file tool's checks scan. Another of these keys in the same call is text they wouldn't read.
+SCANNED = {"Read": None, "Write": "content", "Edit": "new_string", "MultiEdit": "edits", "NotebookEdit": "new_source"}
+# Keys other programs use for a command, a path or a file's text. Claude Code's checked tools never send them.
+FOREIGN_KEYS = {"cmd", "script", "paths", "file", "files", "filename", "file_text", "contents", "text", "old_str",
+                "new_str", "source", "patch", "diff", "input"}
+# Claude Code's own tools that the limits don't check. A tool name not listed here and not checked passes only if
+# it carries none of the keys a command, a path or a file's text travels in: a new Claude Code tool keeps working,
+# another program's shell or file tool (Shell, Execute, Delete, Create...) is denied.
+CLAUDE_TOOLS = {"Agent", "Task", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite",
+                "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree", "WebFetch",
+                "WebSearch", "ToolSearch", "ListAgents", "SendMessage", "SendUserFile", "PushNotification", "Monitor",
+                "BashOutput", "KillShell", "RemoteTrigger", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList",
+                "SendFeedback", "Yield", "NotebookRead", "LSP", "SlashCommand", "ReadNotifications", "ReportFindings",
+                "Workflow", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool", "McpTaskCheck",
+                "FetchInboxMessage", "SendToProject", "SendToProjectContext", "EndConversation", "DesignSync"}
+ACTION_KEYS = FOREIGN_KEYS | {"command", "file_path", "path", "notebook_path", "content", "new_string", "old_string",
+                              "new_source", "edits", "target", "destination"}
 BUILTIN_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 UNSUPPORTED = ("juvant-os hard limits: this call doesn't come from Claude Code in a form the limits can check ({}), so "
                "it is blocked. juvant-os supports Claude Code only: open the company repository in Claude Code.")
@@ -1051,18 +1068,28 @@ def payload_problem(ev, raw_ok):
     tool = ev.get("tool_name")
     if not isinstance(tool, str) or not tool:
         return "no tool name"
-    if not (BUILTIN_NAME.fullmatch(tool) or re.fullmatch(r"mcp__[^_\s].*__\S+", tool)):
+    if not (BUILTIN_NAME.fullmatch(tool) or re.fullmatch(r"mcp__\S+__\S+", tool)):
         return f"tool {one_line(tool, 60)!r}"
     inp = ev.get("tool_input", {})
     if not isinstance(inp, dict):
         return "arguments that aren't an object"
+    if tool.startswith("mcp__") or tool in CLAUDE_TOOLS:
+        return ""
+    if tool not in LIMITS_TOOLS:
+        hit = sorted(k for k in inp if k in ACTION_KEYS)
+        return f"unknown tool {tool} with `{hit[0]}`" if hit else ""
     for key, kind in REQUIRED_ARGS.get(tool, ()):
         if not isinstance(inp.get(key), kind):
             return f"{tool} without `{key}`"
     if tool == "MultiEdit" and not all(isinstance(e, dict) and isinstance(e.get("new_string"), str) for e in inp["edits"]):
         return "MultiEdit with an edit that isn't one"
-    if tool in FILE_TOOLS and "path" in inp:
-        return f"{tool} with both `path` and a file path"
+    extra = sorted(k for k in inp if k in FOREIGN_KEYS)
+    if tool in FILE_TOOLS:
+        if "path" in inp:
+            extra.append("path")
+        extra += sorted(k for k in SCANNED.values() if k and k in inp and k != SCANNED[tool])
+    if extra:
+        return f"{tool} with `{extra[0]}`"
     return ""
 
 
@@ -3510,7 +3537,14 @@ def cmd_fix_registration():
                          "PreToolUse: restore it with the CEO.\n")
         return
     e = entries[0]
-    e.pop("matcher", None)  # no matcher: the hook sees every tool
+    own = [h for h in e.get("hooks") or [] if not (isinstance(h, dict) and "juvant_hooks.py" in str(h.get("command", ""))
+                                                    and re.search(r"\slimits\s*$", str(h.get("command", ""))))]
+    if own:  # the company's own commands in the same group keep their matcher: limits moves to a group of its own
+        mine = [h for h in e["hooks"] if h not in own]
+        e["hooks"] = own
+        settings["hooks"]["PreToolUse"].insert(settings["hooks"]["PreToolUse"].index(e), {"hooks": mine})
+    else:
+        e.pop("matcher", None)  # no matcher: the hook sees every tool
     with open(SETTINGS, "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2, ensure_ascii=False)
         f.write("\n")

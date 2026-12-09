@@ -701,6 +701,21 @@ class OtherHosts(HookCase):
             json.dumps({"tool_name": "Grep", "tool_input": {"query": "x"}}),
             json.dumps({"tool_name": "mcp__", "tool_input": {}}), json.dumps({"tool_name": "mcp__x", "tool_input": {}}),
             json.dumps({"tool_name": "Bash ", "tool_input": {"command": "ls"}}),
+            # capitalised tools of other programs, with a command, a path or a file's text
+            {**base, "tool_name": "Shell", "tool_input": {"command": "git push --force origin main"}},
+            json.dumps({"tool_name": "Execute", "tool_input": {"command": "rm -rf ~"}}),
+            json.dumps({"tool_name": "Delete", "tool_input": {"path": ".claude/hooks/juvant_hooks.py"}}),
+            json.dumps({"tool_name": "Create", "tool_input": {"file_path": ".claude/settings.json", "content": self.KEY}}),
+            json.dumps({"tool_name": "View", "tool_input": {"target": "docs/secret.md"}}),
+            # Claude Code's names with keys its checks don't read
+            json.dumps({"tool_name": "Write", "tool_input": {"file_path": "a.md", "content": "x", "file_text": self.KEY}}),
+            json.dumps({"tool_name": "Edit", "tool_input": {"file_path": "a.md", "old_string": "a", "new_string": "b",
+                                                            "edits": [{"new_string": self.KEY}]}}),
+            json.dumps({"tool_name": "Write", "tool_input": {"file_path": "a.md", "content": "x", "new_string": self.KEY}}),
+            json.dumps({"tool_name": "Read", "tool_input": {"file_path": "a.md", "paths": ["/etc/passwd"]}}),
+            json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls", "cmd": "git push --force"}}),
+            json.dumps({"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "a.ipynb", "source": self.KEY}}),
+            json.dumps({"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "a.ipynb", "new_source": "x", "source": self.KEY}}),
         ]
         for c in cases:
             with self.subTest(c=c):
@@ -716,8 +731,12 @@ class OtherHosts(HookCase):
                           ("Bash", {"command": "ls", "description": "list", "timeout": 5}),
                           ("Read", {"file_path": "README.md", "offset": 1, "limit": 5}),
                           ("Grep", {"pattern": "x", "path": "docs"}), ("Glob", {"pattern": "*.md", "path": "docs"}),
-                          ("Skill", {"skill": "wrap-up"}), ("NotebookEdit", {"notebook_path": "a.ipynb", "edit_mode": "delete", "cell_id": "c"}),
-                          ("mcp__m365-graph__m365-graph_list_events", {}), ("mcp__plugin_x_y__z", {"q": "x"})):
+                          ("Skill", {"skill": "wrap-up", "args": "x"}),
+                          ("NotebookEdit", {"notebook_path": "a.ipynb", "new_source": "", "edit_mode": "delete", "cell_id": "c"}),
+                          ("Monitor", {"command": "tail -f log", "description": "d"}), ("Yield", {}), ("ListAgents", {}),
+                          ("SendMessage", {"to": "x", "message": "m"}), ("AnyNewTool", {"query": "q", "id": 3}),
+                          ("mcp__m365-graph__m365-graph_list_events", {}), ("mcp__plugin_x_y__z", {"q": "x"}),
+                          ("mcp___scope_x__tool", {})):
             with self.subTest(tool=tool):
                 rc, out, err = self.raw(json.dumps({**full, "tool_name": tool, "tool_input": inp}))
                 self.assertEqual((rc, out, err), (0, "", ""))
@@ -729,12 +748,12 @@ class OtherHosts(HookCase):
 
 class ClaudeDirProtection(HookCase):
     def test_write_and_edit_under_claude_ask(self):
-        for tool, key in (("Write", "file_path"), ("Edit", "file_path"), ("MultiEdit", "file_path")):
+        for tool, args in (("Write", {"content": "x"}), ("Edit", {"old_string": "y", "new_string": "x"}),
+                           ("MultiEdit", {"edits": [{"old_string": "y", "new_string": "x"}]})):
             for path in (".claude/hooks/limits.json", ".claude/settings.json",
                          os.path.join(self.repo, ".claude", "agents", "legal.md"), ".claude/x/../hooks/a"):
                 with self.subTest(tool=tool, path=path):
-                    self.assertEqual(self.decision(tool, {key: path, "content": "x", "old_string": "y", "new_string": "x",
-                                                          "edits": [{"old_string": "y", "new_string": "x"}]}), "ask")
+                    self.assertEqual(self.decision(tool, {"file_path": path, **args}), "ask")
 
     def test_writes_elsewhere_allowed(self):
         for path in ("memory/decisions/a.md", "CLAUDE.md", os.path.expanduser("~/.claude/projects/x/memory/m.md"),
@@ -2156,6 +2175,20 @@ class Registration(HookCase):
         p = self.fix()
         self.assertEqual((p.returncode, p.stdout), (0, ""), "a second run changes nothing")
         self.assertEqual(open(os.path.join(self.repo, ".claude", "settings.json"), encoding="utf-8").read(), before)
+
+    def test_fix_leaves_the_companys_own_commands_their_matcher(self):
+        s = self.write_settings(matcher=OLD_MATCHER)
+        s["hooks"]["PreToolUse"][0]["hooks"].append({"type": "command", "command": "./company-audit.sh"})
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w", encoding="utf-8") as f:
+            json.dump(s, f, indent=2)
+        p = self.fix()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        pre = self.settings()["hooks"]["PreToolUse"]
+        self.assertEqual(pre[1], {"matcher": OLD_MATCHER, "hooks": [{"type": "command", "command": "./company-audit.sh"}]})
+        self.assertNotIn("matcher", pre[0])
+        self.assertIn("limits", pre[0]["hooks"][0]["command"])
+        self.assertEqual(load_hooks_module().registration_gaps(self.settings()), [])
+        self.assertEqual((self.fix().stdout), "", "a second run changes nothing")
 
     def test_fix_warns_but_does_not_rewrite_a_removed_registration(self):
         s = self.write_settings(matcher=None)
