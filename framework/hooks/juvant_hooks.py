@@ -116,23 +116,46 @@ def log_decision(decision, reason):
         activity("limits_" + decision, ev, tool=str(ev.get("tool_name")), reason=one_line(reason, 200))
 
 
+# ── the limits: engine and host format ───────────────────────────────────────
+# judge() is the engine: it takes a call in Claude Code's vocabulary (tool_name, tool_input, session, cwd) and
+# allows it by returning, or decides by raising a Verdict. It reads no stdin, writes no stdout, never exits.
+# A host adapter turns the host's event into such a call and the Verdict into the host's answer: Claude Code's
+# are claude_code_call() and claude_code_reply().
+class Verdict(BaseException):
+    """A deny or an ask. A BaseException, like SystemExit: no `except Exception` in a check can swallow it."""
+    def __init__(self, decision, reason):
+        super().__init__(reason)
+        self.decision = decision
+        self.reason = reason
+
+
 def deny(reason):
-    log_decision("deny", reason)
-    # stderr + exit 2 is what Claude Code treats as a block; the JSON is the
-    # documented form. Both, so either reading of the contract denies.
-    emit({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                 "permissionDecision": "deny",
-                                 "permissionDecisionReason": reason}})
-    sys.stderr.write(reason + "\n")
-    sys.exit(2)
+    raise Verdict("deny", reason)
 
 
 def ask(reason):
-    log_decision("ask", reason)
+    raise Verdict("ask", reason)
+
+
+def claude_code_reply(verdict):
+    """A Verdict in Claude Code's PreToolUse format. Exits."""
     emit({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                 "permissionDecision": "ask",
-                                 "permissionDecisionReason": reason}})
+                                 "permissionDecision": verdict.decision,
+                                 "permissionDecisionReason": verdict.reason}})
+    if verdict.decision == "deny":
+        # stderr + exit 2 is what Claude Code treats as a block; the JSON is the
+        # documented form. Both, so either reading of the contract denies.
+        sys.stderr.write(verdict.reason + "\n")
+        sys.exit(2)
     sys.exit(0)
+
+
+def limits_verdict(verdict):
+    """Every limits deny or ask: logged, then answered in the host's format."""
+    if hasattr(signal, "setitimer"):
+        signal.setitimer(signal.ITIMER_REAL, 0)  # the decision is taken: the answer must not be cut short
+    log_decision(verdict.decision, verdict.reason)
+    claude_code_reply(verdict)
 
 
 COMPANY_CONFIG = os.path.join(ROOT, ".claude", "limits-company.json")
@@ -1094,23 +1117,33 @@ def payload_problem(ev, raw_ok):
     return ""
 
 
-def cmd_limits():
+def claude_code_call(raw):
+    """Claude Code's PreToolUse event (the raw stdin) -> the call judge() checks. Denies what it can't read."""
     global LAST_EVENT
-    raw = sys.stdin.read()
     try:
         ev = json.loads(raw)
     except ValueError:
         ev = None
     raw_ok = isinstance(ev, dict)
     ev = ev if raw_ok else {}
-    LAST_EVENT = ev
+    LAST_EVENT = ev  # the log names the tool as the host called it
     why = payload_problem(ev, raw_ok)
     if why:
         deny(UNSUPPORTED.format(why))
+    call = dict(ev, tool_input=ev.get("tool_input", {}))
+    if call["tool_name"] == "Monitor":  # runs a shell command in the background: every Bash rule applies to it
+        call.update(tool_name="Bash", tool_input={"command": call["tool_input"]["command"]})
+    return call
+
+
+def cmd_limits():
+    judge(claude_code_call(sys.stdin.read()))
+
+
+def judge(ev):
+    """The hard limits on one call (see claude_code_call): returns to allow it, raises a Verdict otherwise."""
     tool = ev["tool_name"]
-    inp = ev.get("tool_input", {})
-    if tool == "Monitor":  # runs a shell command in the background: every Bash rule applies to it
-        tool, inp = "Bash", {"command": inp["command"]}
+    inp = ev["tool_input"]
     if tool not in LIMITS_TOOLS and not tool.startswith("mcp__"):
         return  # a Claude Code tool the limits don't check (Agent, WebFetch, TodoWrite...): as before the matcher widened
     bad = unreadable_text(tool, inp)
@@ -3583,8 +3616,11 @@ if __name__ == "__main__":
             nudge_after_limits()
     except SystemExit:
         raise
+    except Verdict as v:  # only limits decides; the timeout can fire anywhere until the answer
+        limits_verdict(v)
     except Exception as e:  # noqa: BLE001 — a crash in limits must block, elsewhere it must not
         if name == "limits":
-            deny(f"juvant-os hard limits: the check failed ({type(e).__name__}: {e}). Blocked to stay safe.")
+            limits_verdict(Verdict("deny", f"juvant-os hard limits: the check failed ({type(e).__name__}: {e}). "
+                                           "Blocked to stay safe."))
         sys.stderr.write(f"juvant_hooks {name}: {type(e).__name__}: {e}\n")
         sys.exit(0)
