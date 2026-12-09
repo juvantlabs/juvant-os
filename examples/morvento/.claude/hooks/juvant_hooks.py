@@ -49,7 +49,7 @@ SETTINGS = os.path.join(ROOT, ".claude", "settings.json")
 # Every built-in tool cmd_limits() looks at. Claude Code calls the hook only for
 # tools its PreToolUse matcher in .claude/settings.json names, so the matcher
 # must cover all of these and MCP tools; a test keeps this list and the code in step.
-LIMITS_TOOLS = ("Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "Skill")
+LIMITS_TOOLS = ("Bash", "Monitor", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "Skill")
 MCP_PROBE = "mcp__any__tool"
 # Tool names no host sends under these spellings: the matcher must cover them too, so that a call
 # whose payload isn't Claude Code's reaches the check that denies it.
@@ -1026,6 +1026,7 @@ def rm_outside_repo(cfg, command):
 # isn't one the checks below can read: they would find nothing and let it through.
 REQUIRED_ARGS = {
     "Bash": (("command", str),),
+    "Monitor": (("command", str),),
     "Read": (("file_path", str),),
     "Write": (("file_path", str), ("content", str)),
     "Edit": (("file_path", str), ("old_string", str), ("new_string", str)),
@@ -1045,7 +1046,7 @@ FOREIGN_KEYS = {"cmd", "script", "paths", "file", "files", "filename", "file_tex
 # another program's shell or file tool (Shell, Execute, Delete, Create...) is denied.
 CLAUDE_TOOLS = {"Agent", "Task", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite",
                 "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree", "WebFetch",
-                "WebSearch", "ToolSearch", "ListAgents", "SendMessage", "SendUserFile", "PushNotification", "Monitor",
+                "WebSearch", "ToolSearch", "ListAgents", "SendMessage", "SendUserFile", "PushNotification",
                 "BashOutput", "KillShell", "RemoteTrigger", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList",
                 "SendFeedback", "Yield", "NotebookRead", "LSP", "SlashCommand", "ReadNotifications", "ReportFindings",
                 "Workflow", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool", "McpTaskCheck",
@@ -1108,6 +1109,8 @@ def cmd_limits():
         deny(UNSUPPORTED.format(why))
     tool = ev["tool_name"]
     inp = ev.get("tool_input", {})
+    if tool == "Monitor":  # runs a shell command in the background: every Bash rule applies to it
+        tool, inp = "Bash", {"command": inp["command"]}
     if tool not in LIMITS_TOOLS and not tool.startswith("mcp__"):
         return  # a Claude Code tool the limits don't check (Agent, WebFetch, TodoWrite...): as before the matcher widened
     bad = unreadable_text(tool, inp)
