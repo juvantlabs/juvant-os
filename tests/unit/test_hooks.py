@@ -733,7 +733,8 @@ class OtherHosts(HookCase):
                           ("Grep", {"pattern": "x", "path": "docs"}), ("Glob", {"pattern": "*.md", "path": "docs"}),
                           ("Skill", {"skill": "wrap-up", "args": "x"}),
                           ("NotebookEdit", {"notebook_path": "a.ipynb", "new_source": "", "edit_mode": "delete", "cell_id": "c"}),
-                          ("Monitor", {"command": "tail -f log", "description": "d"}), ("Yield", {}), ("ListAgents", {}),
+                          ("Monitor", {"command": "tail -f README.md", "description": "d", "timeout_ms": 1000}),
+                          ("Yield", {}), ("ListAgents", {}),
                           ("SendMessage", {"to": "x", "message": "m"}), ("AnyNewTool", {"query": "q", "id": 3}),
                           ("mcp__m365-graph__m365-graph_list_events", {}), ("mcp__plugin_x_y__z", {"q": "x"}),
                           ("mcp___scope_x__tool", {})):
@@ -744,6 +745,35 @@ class OtherHosts(HookCase):
         self.assertEqual(rc, 2)
         self.assertNotIn("supports Claude Code only", out, "a Claude Code call gets its own rule's message")
         self.assertEqual(self.decision("Write", {"file_path": "a.md", "content": self.KEY}), "deny")
+
+
+class MonitorCommands(HookCase):
+    """Monitor runs a shell command: it gets every Bash rule, with the same decision."""
+    def test_monitor_is_checked_like_bash(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        for cmd in ("git push --force", "git push -f origin main", "rm -rf /tmp/x", "touch .claude/x",
+                    "echo x > .claude/settings.json", f"echo {key}", "claude --dangerously-skip-permissions -p x",
+                    "tail -f state/activity.jsonl", "ls", "git log --oneline -3"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decision("Monitor", {"command": cmd, "description": "d"}),
+                                 self.decision("Bash", {"command": cmd}))
+        self.assertEqual(self.decision("Monitor", {"command": "git push --force"}), "deny")
+
+    def test_monitor_without_a_command_is_denied(self):
+        for inp in ({}, {"command": ["git", "push"]}, {"command": "ls", "cmd": "git push --force"}):
+            with self.subTest(inp=inp):
+                self.assertEqual(self.decision("Monitor", inp), "deny")
+
+    def test_private_files_through_monitor(self):
+        os.makedirs(os.path.join(self.repo, "memory"), exist_ok=True)
+        os.makedirs(os.path.join(self.repo, "docs"), exist_ok=True)
+        open(os.path.join(self.repo, "docs", "secret.md"), "w").close()
+        with open(os.path.join(self.repo, "memory", "private.md"), "w", encoding="utf-8") as f:
+            f.write("| File | Readers | Why | Date |\n|---|---|---|---|\n| docs/secret.md | legal | x | 2026-12-09 |\n")
+        ev = {"tool_name": "Monitor", "tool_input": {"command": "tail -f docs/secret.md"}, "session_id": "s",
+              "agent_type": "finance", "cwd": self.repo}
+        rc, out, _ = self.run_hook("limits", ev)
+        self.assertEqual(rc, 2, out)
 
 
 class ClaudeDirProtection(HookCase):
@@ -2157,14 +2187,14 @@ class Registration(HookCase):
     def test_the_v222_matcher_warns_about_other_tools(self):
         self.write_settings(matcher=V222_MATCHER)
         _, out, _ = self.run_hook("session-start", {"session_id": "s", "source": "startup"})
-        self.assertIn("aren't checked on other tools", out.get("systemMessage", ""))
+        self.assertIn("aren't checked on Monitor, other tools", out.get("systemMessage", ""))
 
     def test_fix_removes_the_matcher_and_keeps_the_rest(self):
         other = {"matcher": "WebFetch", "hooks": [{"type": "command", "command": "echo mine"}]}
         self.write_settings(matcher=OLD_MATCHER + "|WebSearch", extra=other)
         p = self.fix()
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("now sees every tool (it missed Read, Grep, Glob, Skill, other tools)", p.stdout)
+        self.assertIn("now sees every tool (it missed Monitor, Read, Grep, Glob, Skill, other tools)", p.stdout)
         s = self.settings()
         hooks = load_hooks_module()
         self.assertEqual(hooks.registration_gaps(s), [])

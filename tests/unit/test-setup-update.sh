@@ -155,7 +155,7 @@ s["hooks"]["PreToolUse"][0]["matcher"] = "Bash|Read|Write|Edit|MultiEdit|Noteboo
 json.dump(s, open(sys.argv[1], "w"), indent=2); open(sys.argv[1], "a").write("\n")
 PY
 out=$(cd "$K" && JUVANT_OS_SETUP=1 bash .claude/skills/update/update.sh --from "$ROOT/framework" 2>&1)
-check "update registers the hard-limits hook for every tool" "! grep -q '\"matcher\"' '$K/.claude/settings.json' && grep -q 'now sees every tool (it missed other tools)' <<< '$out'"
+check "update registers the hard-limits hook for every tool" "! grep -q '\"matcher\"' '$K/.claude/settings.json' && grep -q 'now sees every tool (it missed Monitor, other tools)' <<< '$out'"
 check "the rest of the company settings is kept" "diff '$K/.claude/settings.json' '$ROOT/framework/templates/settings.json' >/dev/null"
 echo '{"known_prefixes": ["mcp__acme-erp__"]}' > "$K/.claude/limits-company.json"
 ( cd "$K" && JUVANT_OS_SETUP=1 bash .claude/skills/update/update.sh --from "$ROOT/framework" >/dev/null 2>&1 )
