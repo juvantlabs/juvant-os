@@ -25,8 +25,8 @@
 # country pack (framework/countries/<code>/ into .claude/country/), and records
 # version and country in .claude/juvant-os.json. The company's own files (CLAUDE.md, manifesto.md,
 # roles/, memory/, state/) are never touched. In .claude/settings.json only the
-# hard-limits hook registration is checked: tools it must see are added to its
-# matcher (a registration removed altogether is only reported), nothing else changes. Nothing is committed: review `git status` and commit.
+# hard-limits hook registration is checked: if its matcher skips a tool, the matcher
+# is removed so the hook sees every tool (a registration removed altogether is only reported), nothing else changes. Nothing is committed: review `git status` and commit.
 set -euo pipefail
 # The whole script sits in one { } block: bash parses it all before running, so
 # installing a new version of this very file mid-run cannot derail it.

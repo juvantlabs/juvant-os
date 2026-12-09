@@ -51,6 +51,9 @@ SETTINGS = os.path.join(ROOT, ".claude", "settings.json")
 # must cover all of these and MCP tools; a test keeps this list and the code in step.
 LIMITS_TOOLS = ("Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "Skill")
 MCP_PROBE = "mcp__any__tool"
+# Tool names no host sends under these spellings: the matcher must cover them too, so that a call
+# whose payload isn't Claude Code's reaches the check that denies it.
+OTHER_PROBES = ("any-tool", "any.tool", "AnyNewTool")
 LIMITS_COMMAND = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/juvant_hooks.py" limits'
 
 
@@ -1019,14 +1022,67 @@ def rm_outside_repo(cfg, command):
     return False
 
 
+# The arguments Claude Code always sends with a checked tool, and their type. A call without them
+# isn't one the checks below can read: they would find nothing and let it through.
+REQUIRED_ARGS = {
+    "Bash": (("command", str),),
+    "Read": (("file_path", str),),
+    "Write": (("file_path", str), ("content", str)),
+    "Edit": (("file_path", str), ("old_string", str), ("new_string", str)),
+    "MultiEdit": (("file_path", str), ("edits", list)),
+    "NotebookEdit": (("notebook_path", str),),
+    "Grep": (("pattern", str),),
+    "Glob": (("pattern", str),),
+}
+FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit")
+BUILTIN_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
+UNSUPPORTED = ("juvant-os hard limits: this call doesn't come from Claude Code in a form the limits can check ({}), so "
+               "it is blocked. juvant-os supports Claude Code only: open the company repository in Claude Code.")
+
+
+def payload_problem(ev, raw_ok):
+    """Why this PreToolUse event isn't one Claude Code sends, or "". The checks read Claude Code's tool names and
+    arguments: another host's payload (other names, other argument keys, another shape) would pass them all."""
+    if not raw_ok:
+        return "the event isn't a JSON object"
+    event = ev.get("hook_event_name")
+    if event is not None and event != "PreToolUse":
+        return f"event {one_line(event, 40)!r}"
+    tool = ev.get("tool_name")
+    if not isinstance(tool, str) or not tool:
+        return "no tool name"
+    if not (BUILTIN_NAME.fullmatch(tool) or re.fullmatch(r"mcp__[^_\s].*__\S+", tool)):
+        return f"tool {one_line(tool, 60)!r}"
+    inp = ev.get("tool_input", {})
+    if not isinstance(inp, dict):
+        return "arguments that aren't an object"
+    for key, kind in REQUIRED_ARGS.get(tool, ()):
+        if not isinstance(inp.get(key), kind):
+            return f"{tool} without `{key}`"
+    if tool == "MultiEdit" and not all(isinstance(e, dict) and isinstance(e.get("new_string"), str) for e in inp["edits"]):
+        return "MultiEdit with an edit that isn't one"
+    if tool in FILE_TOOLS and "path" in inp:
+        return f"{tool} with both `path` and a file path"
+    return ""
+
+
 def cmd_limits():
     global LAST_EVENT
-    ev = read_event()
+    raw = sys.stdin.read()
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        ev = None
+    raw_ok = isinstance(ev, dict)
+    ev = ev if raw_ok else {}
     LAST_EVENT = ev
-    tool = str(ev.get("tool_name", ""))
-    inp = ev.get("tool_input") or {}
-    if not isinstance(inp, dict):
-        inp = {}
+    why = payload_problem(ev, raw_ok)
+    if why:
+        deny(UNSUPPORTED.format(why))
+    tool = ev["tool_name"]
+    inp = ev.get("tool_input", {})
+    if tool not in LIMITS_TOOLS and not tool.startswith("mcp__"):
+        return  # a Claude Code tool the limits don't check (Agent, WebFetch, TodoWrite...): as before the matcher widened
     bad = unreadable_text(tool, inp)
     if bad:
         deny(f"juvant-os hard limits: this call has a control character ({bad}) that can't be checked. "
@@ -3402,11 +3458,17 @@ def limits_entries(settings):
 
 
 def registration_gaps(settings):
-    """Checked tools (and "mcp__*") that no `limits` entry's matcher covers."""
+    """Checked tools, "mcp__*" and "other tools" that no `limits` entry's matcher covers. Every tool must reach
+    the hook: a payload that isn't Claude Code's is denied there, which it can't be if the matcher skips it."""
     entries = limits_entries(settings)
-    probes = list(LIMITS_TOOLS) + [MCP_PROBE]
-    gaps = [t for t in probes if not any(matcher_covers(e.get("matcher"), t) for e in entries)]
-    return ["mcp__*" if t == MCP_PROBE else t for t in gaps]
+    gaps = [t for t in list(LIMITS_TOOLS) + [MCP_PROBE] + list(OTHER_PROBES)
+            if not any(matcher_covers(e.get("matcher"), t) for e in entries)]
+    names = []
+    for t in gaps:
+        name = "mcp__*" if t == MCP_PROBE else "other tools" if t in OTHER_PROBES else t
+        if name not in names:
+            names.append(name)
+    return names
 
 
 def load_settings():
@@ -3447,14 +3509,13 @@ def cmd_fix_registration():
                          f"all, so no hard limit is checked. The template registers `{LIMITS_COMMAND}` under "
                          "PreToolUse: restore it with the CEO.\n")
         return
-    names = [("mcp__.*" if g == "mcp__*" else g) for g in gaps]
     e = entries[0]
-    old = str(e.get("matcher") or "").strip()
-    e["matcher"] = "|".join([old] + names) if old else "|".join(names)
+    e.pop("matcher", None)  # no matcher: the hook sees every tool
     with open(SETTINGS, "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2, ensure_ascii=False)
         f.write("\n")
-    print("fix-registration: the hard-limits hook in .claude/settings.json now also checks " + ", ".join(gaps))
+    print("fix-registration: the hard-limits hook in .claude/settings.json now sees every tool (it missed "
+          + ", ".join(gaps) + ")")
 
 
 COMMANDS = {

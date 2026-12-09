@@ -147,11 +147,16 @@ check "latest already installed: nothing to update" "[[ $rc == 0 ]] && grep -q '
 check "already installed: post-install steps still run" "grep -q 'post-install step only the new copy has' '$T/up2.out' && grep -q 'register the hard-limits hook at all' '$T/up2.out'"
 ( cd "$K" && g init -q && JUVANT_OS_SETUP=1 bash .claude/skills/update/update.sh --from "$ROOT/framework" >/dev/null 2>&1 )
 check "update keeps the recorded country pack" "grep -q '\"country\": \"it\"' '$K/.claude/juvant-os.json' && [[ -f '$K/.claude/country/legal.md' ]]"
-# An instance installed before Read/Grep/Glob were registered: update repairs the matcher only.
-sed -i.bak 's/"matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|Skill|mcp__\.\*"/"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*"/' "$K/.claude/settings.json" && rm -f "$K/.claude/settings.json.bak"
+# An instance installed with 2.2.2's matcher: update removes the matcher only, so the hook sees every tool.
+python3 - "$K/.claude/settings.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["hooks"]["PreToolUse"][0]["matcher"] = "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|Skill|mcp__.*"
+json.dump(s, open(sys.argv[1], "w"), indent=2); open(sys.argv[1], "a").write("\n")
+PY
 out=$(cd "$K" && JUVANT_OS_SETUP=1 bash .claude/skills/update/update.sh --from "$ROOT/framework" 2>&1)
-check "update registers the hard-limits hook for every checked tool" "grep -q '\"matcher\": \"Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.\*|Read|Grep|Glob|Skill\"' '$K/.claude/settings.json' && grep -q 'now also checks Read, Grep, Glob, Skill' <<< '$out'"
-check "the rest of the company settings is kept" "diff <(sed 's/\"matcher\": \"[^\"]*\"//' '$K/.claude/settings.json') <(sed 's/\"matcher\": \"[^\"]*\"//' '$ROOT/framework/templates/settings.json') >/dev/null"
+check "update registers the hard-limits hook for every tool" "! grep -q '\"matcher\"' '$K/.claude/settings.json' && grep -q 'now sees every tool (it missed other tools)' <<< '$out'"
+check "the rest of the company settings is kept" "diff '$K/.claude/settings.json' '$ROOT/framework/templates/settings.json' >/dev/null"
 echo '{"known_prefixes": ["mcp__acme-erp__"]}' > "$K/.claude/limits-company.json"
 ( cd "$K" && JUVANT_OS_SETUP=1 bash .claude/skills/update/update.sh --from "$ROOT/framework" >/dev/null 2>&1 )
 check "update leaves the company's limits file alone" "[[ \$(cat '$K/.claude/limits-company.json') == '{\"known_prefixes\": [\"mcp__acme-erp__\"]}' ]]"
