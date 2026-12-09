@@ -138,6 +138,8 @@ How to use, write and release one: [juvant-os-extensions](https://github.com/juv
 
 **You need:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), `git`, `bash`, `python3` and `curl`, on macOS or Linux.
 
+Claude Code is the only supported program: open the company repository in Claude Code. Other agent programs, such as GitHub Copilot CLI or Mistral Vibe, aren't supported: where one runs the hard-limits hook, the hook blocks every call it makes.
+
 **1. Install from an official release** (juvant-os installs from nothing else):
 
 ```bash
