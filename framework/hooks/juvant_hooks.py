@@ -116,11 +116,11 @@ def log_decision(decision, reason):
         activity("limits_" + decision, ev, tool=str(ev.get("tool_name")), reason=one_line(reason, 200))
 
 
-# ── the limits: engine and host format ───────────────────────────────────────
+# ── the limits: verdicts and hosts ───────────────────────────────────────────
 # judge() is the engine: it takes a call in Claude Code's vocabulary (tool_name, tool_input, session, cwd) and
 # allows it by returning, or decides by raising a Verdict. It reads no stdin, writes no stdout, never exits.
-# A host adapter turns the host's event into such a call and the Verdict into the host's answer: Claude Code's
-# are claude_code_call() and claude_code_reply().
+# A host adapter turns the host's event into such a call and the Verdict into the host's answer: one section
+# each below judge(), Claude Code's and Mistral Vibe's.
 class Verdict(BaseException):
     """A deny or an ask. A BaseException, like SystemExit: no `except Exception` in a check can swallow it."""
     def __init__(self, decision, reason):
@@ -137,24 +137,14 @@ def ask(reason):
     raise Verdict("ask", reason)
 
 
-def claude_code_reply(verdict):
-    """A Verdict in Claude Code's PreToolUse format. Exits."""
-    emit({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                 "permissionDecision": verdict.decision,
-                                 "permissionDecisionReason": verdict.reason}})
-    if verdict.decision == "deny":
-        # stderr + exit 2 is what Claude Code treats as a block; the JSON is the
-        # documented form. Both, so either reading of the contract denies.
-        sys.stderr.write(verdict.reason + "\n")
-        sys.exit(2)
-    sys.exit(0)
+HOST = "claude-code"  # the program whose event is being checked: cmd_vibe_limits() sets "vibe"
 
 
 def limits_verdict(verdict):
     """Every limits deny or ask: logged, then answered in the host's format."""
     if hasattr(signal, "setitimer"):
         signal.setitimer(signal.ITIMER_REAL, 0)  # the decision is taken: the answer must not be cut short
-    if globals().get("HOST") == "vibe":
+    if HOST == "vibe":
         if verdict.decision == "ask":
             verdict = Verdict("deny", verdict.reason + VIBE_NO_ASK)
         log_decision(verdict.decision, verdict.reason)
@@ -163,6 +153,7 @@ def limits_verdict(verdict):
     claude_code_reply(verdict)
 
 
+# ── company limits (.claude/limits-company.json) ─────────────────────────────
 COMPANY_CONFIG = os.path.join(ROOT, ".claude", "limits-company.json")
 # What a company file may add to: never exemptions (mcp.create, draft or private-publish rules).
 COMPANY_LISTS = {("known_prefixes",), ("mcp", "deny"), ("mcp", "ask"), ("bash", "deny"), ("bash", "ask"), ("secrets",)}
@@ -1050,196 +1041,6 @@ def rm_outside_repo(cfg, command):
     return False
 
 
-# The arguments Claude Code always sends with a checked tool, and their type. A call without them
-# isn't one the checks below can read: they would find nothing and let it through.
-REQUIRED_ARGS = {
-    "Bash": (("command", str),),
-    "Monitor": (("command", str),),
-    "Read": (("file_path", str),),
-    "Write": (("file_path", str), ("content", str)),
-    "Edit": (("file_path", str), ("old_string", str), ("new_string", str)),
-    "MultiEdit": (("file_path", str), ("edits", list)),
-    "NotebookEdit": (("notebook_path", str), ("new_source", str)),
-    "Grep": (("pattern", str),),
-    "Glob": (("pattern", str),),
-}
-FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit")
-# The text each file tool's checks scan. Another of these keys in the same call is text they wouldn't read.
-SCANNED = {"Read": None, "Write": "content", "Edit": "new_string", "MultiEdit": "edits", "NotebookEdit": "new_source"}
-# Keys other programs use for a command, a path or a file's text. Claude Code's checked tools never send them.
-FOREIGN_KEYS = {"cmd", "script", "paths", "file", "files", "filename", "file_text", "contents", "text", "old_str",
-                "new_str", "source", "patch", "diff", "input"}
-# Claude Code's own tools that the limits don't check. A tool name not listed here and not checked passes only if
-# it carries none of the keys a command, a path or a file's text travels in: a new Claude Code tool keeps working,
-# another program's shell or file tool (Shell, Execute, Delete, Create...) is denied.
-CLAUDE_TOOLS = {"Agent", "Task", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite",
-                "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree", "WebFetch",
-                "WebSearch", "ToolSearch", "ListAgents", "SendMessage", "SendUserFile", "PushNotification",
-                "BashOutput", "KillShell", "RemoteTrigger", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList",
-                "SendFeedback", "Yield", "NotebookRead", "LSP", "SlashCommand", "ReadNotifications", "ReportFindings",
-                "Workflow", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool", "McpTaskCheck",
-                "FetchInboxMessage", "SendToProject", "SendToProjectContext", "EndConversation", "DesignSync",
-                "Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck"}
-ACTION_KEYS = FOREIGN_KEYS | {"command", "file_path", "path", "notebook_path", "content", "new_string", "old_string",
-                              "new_source", "edits", "target", "destination"}
-BUILTIN_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
-UNSUPPORTED = ("juvant-os hard limits: this call doesn't come from Claude Code in a form the limits can check ({}), so "
-               "it is blocked. juvant-os supports Claude Code only: open the company repository in Claude Code.")
-
-
-def payload_problem(ev, raw_ok):
-    """Why this PreToolUse event isn't one Claude Code sends, or "". The checks read Claude Code's tool names and
-    arguments: another host's payload (other names, other argument keys, another shape) would pass them all."""
-    if not raw_ok:
-        return "the event isn't a JSON object"
-    event = ev.get("hook_event_name")
-    if event is not None and event != "PreToolUse":
-        return f"event {one_line(event, 40)!r}"
-    tool = ev.get("tool_name")
-    if not isinstance(tool, str) or not tool:
-        return "no tool name"
-    if not (BUILTIN_NAME.fullmatch(tool) or re.fullmatch(r"mcp__\S+__\S+", tool)):
-        return f"tool {one_line(tool, 60)!r}"
-    inp = ev.get("tool_input", {})
-    if not isinstance(inp, dict):
-        return "arguments that aren't an object"
-    if tool.startswith("mcp__") or tool in CLAUDE_TOOLS:
-        return ""
-    if tool not in LIMITS_TOOLS:
-        hit = sorted(k for k in inp if k in ACTION_KEYS)
-        return f"unknown tool {tool} with `{hit[0]}`" if hit else ""
-    for key, kind in REQUIRED_ARGS.get(tool, ()):
-        if not isinstance(inp.get(key), kind):
-            return f"{tool} without `{key}`"
-    if tool == "MultiEdit" and not all(isinstance(e, dict) and isinstance(e.get("new_string"), str) for e in inp["edits"]):
-        return "MultiEdit with an edit that isn't one"
-    extra = sorted(k for k in inp if k in FOREIGN_KEYS)
-    if tool in FILE_TOOLS:
-        if "path" in inp:
-            extra.append("path")
-        extra += sorted(k for k in SCANNED.values() if k and k in inp and k != SCANNED[tool])
-    if extra:
-        return f"{tool} with `{extra[0]}`"
-    return ""
-
-
-def claude_code_call(raw):
-    """Claude Code's PreToolUse event (the raw stdin) -> the call judge() checks. Denies what it can't read."""
-    global LAST_EVENT
-    try:
-        ev = json.loads(raw)
-    except ValueError:
-        ev = None
-    raw_ok = isinstance(ev, dict)
-    ev = ev if raw_ok else {}
-    LAST_EVENT = ev  # the log names the tool as the host called it
-    why = payload_problem(ev, raw_ok)
-    if why:
-        deny(UNSUPPORTED.format(why))
-    call = dict(ev, tool_input=ev.get("tool_input", {}))
-    if call["tool_name"] == "Monitor":  # runs a shell command in the background: every Bash rule applies to it
-        call.update(tool_name="Bash", tool_input={"command": call["tool_input"]["command"]})
-    return call
-
-
-def cmd_limits():
-    judge(claude_code_call(sys.stdin.read()))
-
-
-# ── Mistral Vibe's adapter: its pre_tool event in, its hook answer out ──────
-# Vibe (3.2) runs `.vibe/hooks.toml` hooks in the session folder, with the event on stdin. A strict hook answers
-# {"decision": "allow"|"deny", "reason"} on stdout, exit 0; any failure blocks the call. Vibe can't ask the user
-# from a hook, so an ask is a deny that says why.
-# Vibe tool -> (Claude Code tool, {Claude Code argument: Vibe argument}, Vibe arguments that change nothing checked).
-VIBE_CALLS = {
-    "file_system.bash": ("Bash", {"command": "command"}, {"timeout"}),
-    "process.start": ("Bash", {"command": "command"}, set()),  # a command started in the background
-    "file_system.read_file": ("Read", {"file_path": "file_path"}, {"offset", "limit"}),
-    "file_system.write_file": ("Write", {"file_path": "file_path", "content": "content"}, set()),
-    "file_system.edit": ("Edit", {"file_path": "file_path", "old_string": "old_string", "new_string": "new_string"},
-                         {"replace_all"}),
-    "skill.read": ("Skill", {"skill": "name"}, set()),
-}
-# Vibe tools that do nothing the limits check: a subagent's own calls come through this hook, and the process
-# tools only read or stop a process that process.start (checked) began.
-VIBE_UNCHECKED = {"agents.spawn", "self.wait", "process.output", "process.list", "process.stop", "ui.ask_user_question",
-                  "vibe.todo"}
-VIBE_NO_ASK = (" Mistral Vibe can't ask the CEO from a hook, so the call is blocked. Don't retry: tell the CEO what "
-               "you meant to do and why; they can do it themselves.")
-HOST = "claude-code"
-
-
-def vibe_name(tool):
-    """A Vibe MCP or connector tool -> its mcp__ name for the MCP rules, or ""."""
-    m = re.fullmatch(r"mcp_([A-Za-z0-9_$]+)\.([A-Za-z0-9_$]+)", tool)
-    if m:
-        server, name = m.groups()
-    elif re.fullmatch(r"connector_[A-Za-z0-9_$]+", tool):
-        server, name = "connector", tool[len("connector_"):]
-    else:
-        return ""
-    # The MCP rules read the part after the last "__": a doubled "_" inside the name must not hide its verb.
-    return f"mcp__{server}__{re.sub(r'_{2,}', '_', name)}"
-
-
-def vibe_call(raw):
-    """Vibe's pre_tool event (the raw stdin) -> the call judge() checks. Denies what it can't read."""
-    global LAST_EVENT
-    try:
-        ev = json.loads(raw)
-    except ValueError:
-        ev = None
-    ev = ev if isinstance(ev, dict) else {}
-    LAST_EVENT = ev  # the log names the tool as Vibe called it
-    tool, inp, cwd = ev.get("tool_name"), ev.get("tool_input"), ev.get("cwd")
-    why = ""
-    if ev.get("hook_event_name") != "pre_tool":
-        why = "not a pre_tool event"
-    elif not isinstance(tool, str) or not tool:
-        why = "no tool name"
-    elif not isinstance(inp, dict):
-        why = "arguments that aren't an object"
-    elif not isinstance(cwd, str) or not os.path.isabs(cwd):
-        why = "no session folder"
-    if why:
-        deny(f"juvant-os hard limits: this Mistral Vibe call can't be checked ({why}), so it is blocked.")
-    call = {"session_id": str(ev.get("session_id") or ""), "cwd": cwd, "tool_name": tool, "tool_input": inp}
-    if tool in VIBE_UNCHECKED:
-        return call
-    mcp = vibe_name(tool)
-    if mcp:
-        return dict(call, tool_name=mcp)
-    if tool not in VIBE_CALLS:
-        deny(f"juvant-os hard limits: the limits don't know Mistral Vibe's tool {one_line(tool, 60)!r}, so it is "
-             "blocked. Use bash or the file tools; if this tool is needed, tell the CEO.")
-    name, args, inert = VIBE_CALLS[tool]
-    extra = sorted(set(inp) - set(args.values()) - inert)
-    missing = [v for v in args.values() if not isinstance(inp.get(v), str)]
-    if extra or missing:
-        deny(f"juvant-os hard limits: Mistral Vibe's {tool} came "
-             + (f"with `{extra[0]}`" if extra else f"without `{missing[0]}`")
-             + ", which the limits can't check, so it is blocked.")
-    out = {mine: inp[theirs] for mine, theirs in args.items()}
-    if "file_path" in out:  # Vibe sends paths relative to the session folder; the checks resolve them from the repo
-        out["file_path"] = os.path.join(cwd, os.path.expanduser(out["file_path"]))
-    return dict(call, tool_name=name, tool_input=out)
-
-
-def vibe_reply(verdict):
-    """A Verdict in Vibe's pre_tool answer. Exits."""
-    emit({"decision": "deny", "reason": verdict.reason})
-    sys.exit(0)
-
-
-def cmd_vibe_limits():
-    global HOST
-    HOST = "vibe"
-    judge(vibe_call(sys.stdin.read()))
-    if hasattr(signal, "setitimer"):
-        signal.setitimer(signal.ITIMER_REAL, 0)  # a timeout after this line would add a second answer
-    emit({"decision": "allow"})
-
-
 def judge(ev):
     """The hard limits on one call (see claude_code_call): returns to allow it, raises a Verdict otherwise."""
     tool = ev["tool_name"]
@@ -1380,6 +1181,207 @@ def judge(ev):
         for rule in cfg["bash"]["ask"]:  # an extension's asks come last: they never stand in for a deny or another ask
             if rule["id"].startswith("ext:") and rule["re"].search(command):
                 ask(f"juvant-os hard limit ({rule['id']}): {rule['why']}.")
+
+
+# ── Claude Code's adapter: its PreToolUse event in, its hook answer out ──────
+# The arguments Claude Code always sends with a checked tool, and their type. A call without them
+# isn't one the checks below can read: they would find nothing and let it through.
+REQUIRED_ARGS = {
+    "Bash": (("command", str),),
+    "Monitor": (("command", str),),
+    "Read": (("file_path", str),),
+    "Write": (("file_path", str), ("content", str)),
+    "Edit": (("file_path", str), ("old_string", str), ("new_string", str)),
+    "MultiEdit": (("file_path", str), ("edits", list)),
+    "NotebookEdit": (("notebook_path", str), ("new_source", str)),
+    "Grep": (("pattern", str),),
+    "Glob": (("pattern", str),),
+}
+FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit")
+# The text each file tool's checks scan. Another of these keys in the same call is text they wouldn't read.
+SCANNED = {"Read": None, "Write": "content", "Edit": "new_string", "MultiEdit": "edits", "NotebookEdit": "new_source"}
+# Keys other programs use for a command, a path or a file's text. Claude Code's checked tools never send them.
+FOREIGN_KEYS = {"cmd", "script", "paths", "file", "files", "filename", "file_text", "contents", "text", "old_str",
+                "new_str", "source", "patch", "diff", "input"}
+# Claude Code's own tools that the limits don't check. A tool name not listed here and not checked passes only if
+# it carries none of the keys a command, a path or a file's text travels in: a new Claude Code tool keeps working,
+# another program's shell or file tool (Shell, Execute, Delete, Create...) is denied.
+CLAUDE_TOOLS = {"Agent", "Task", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite",
+                "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree", "WebFetch",
+                "WebSearch", "ToolSearch", "ListAgents", "SendMessage", "SendUserFile", "PushNotification",
+                "BashOutput", "KillShell", "RemoteTrigger", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList",
+                "SendFeedback", "Yield", "NotebookRead", "LSP", "SlashCommand", "ReadNotifications", "ReportFindings",
+                "Workflow", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool", "McpTaskCheck",
+                "FetchInboxMessage", "SendToProject", "SendToProjectContext", "EndConversation", "DesignSync",
+                "Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck"}
+ACTION_KEYS = FOREIGN_KEYS | {"command", "file_path", "path", "notebook_path", "content", "new_string", "old_string",
+                              "new_source", "edits", "target", "destination"}
+BUILTIN_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
+UNSUPPORTED = ("juvant-os hard limits: this call doesn't come from Claude Code in a form the limits can check ({}), so "
+               "it is blocked. juvant-os supports Claude Code only: open the company repository in Claude Code.")
+
+
+def payload_problem(ev, raw_ok):
+    """Why this PreToolUse event isn't one Claude Code sends, or "". The checks read Claude Code's tool names and
+    arguments: another host's payload (other names, other argument keys, another shape) would pass them all."""
+    if not raw_ok:
+        return "the event isn't a JSON object"
+    event = ev.get("hook_event_name")
+    if event is not None and event != "PreToolUse":
+        return f"event {one_line(event, 40)!r}"
+    tool = ev.get("tool_name")
+    if not isinstance(tool, str) or not tool:
+        return "no tool name"
+    if not (BUILTIN_NAME.fullmatch(tool) or re.fullmatch(r"mcp__\S+__\S+", tool)):
+        return f"tool {one_line(tool, 60)!r}"
+    inp = ev.get("tool_input", {})
+    if not isinstance(inp, dict):
+        return "arguments that aren't an object"
+    if tool.startswith("mcp__") or tool in CLAUDE_TOOLS:
+        return ""
+    if tool not in LIMITS_TOOLS:
+        hit = sorted(k for k in inp if k in ACTION_KEYS)
+        return f"unknown tool {tool} with `{hit[0]}`" if hit else ""
+    for key, kind in REQUIRED_ARGS.get(tool, ()):
+        if not isinstance(inp.get(key), kind):
+            return f"{tool} without `{key}`"
+    if tool == "MultiEdit" and not all(isinstance(e, dict) and isinstance(e.get("new_string"), str) for e in inp["edits"]):
+        return "MultiEdit with an edit that isn't one"
+    extra = sorted(k for k in inp if k in FOREIGN_KEYS)
+    if tool in FILE_TOOLS:
+        if "path" in inp:
+            extra.append("path")
+        extra += sorted(k for k in SCANNED.values() if k and k in inp and k != SCANNED[tool])
+    if extra:
+        return f"{tool} with `{extra[0]}`"
+    return ""
+
+
+def claude_code_call(raw):
+    """Claude Code's PreToolUse event (the raw stdin) -> the call judge() checks. Denies what it can't read."""
+    global LAST_EVENT
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        ev = None
+    raw_ok = isinstance(ev, dict)
+    ev = ev if raw_ok else {}
+    LAST_EVENT = ev  # the log names the tool as the host called it
+    why = payload_problem(ev, raw_ok)
+    if why:
+        deny(UNSUPPORTED.format(why))
+    call = dict(ev, tool_input=ev.get("tool_input", {}))
+    if call["tool_name"] == "Monitor":  # runs a shell command in the background: every Bash rule applies to it
+        call.update(tool_name="Bash", tool_input={"command": call["tool_input"]["command"]})
+    return call
+
+
+def cmd_limits():
+    judge(claude_code_call(sys.stdin.read()))
+
+
+def claude_code_reply(verdict):
+    """A Verdict in Claude Code's PreToolUse format. Exits."""
+    emit({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                 "permissionDecision": verdict.decision,
+                                 "permissionDecisionReason": verdict.reason}})
+    if verdict.decision == "deny":
+        # stderr + exit 2 is what Claude Code treats as a block; the JSON is the
+        # documented form. Both, so either reading of the contract denies.
+        sys.stderr.write(verdict.reason + "\n")
+        sys.exit(2)
+    sys.exit(0)
+
+
+# ── Mistral Vibe's adapter: its pre_tool event in, its hook answer out ──────
+# Vibe (3.2) runs `.vibe/hooks.toml` hooks in the session folder, with the event on stdin. A strict hook answers
+# {"decision": "allow"|"deny", "reason"} on stdout, exit 0; any failure blocks the call. Vibe can't ask the user
+# from a hook, so an ask is a deny that says why.
+# Vibe tool -> (Claude Code tool, {Claude Code argument: Vibe argument}, Vibe arguments that change nothing checked).
+VIBE_CALLS = {
+    "file_system.bash": ("Bash", {"command": "command"}, {"timeout"}),
+    "process.start": ("Bash", {"command": "command"}, set()),  # a command started in the background
+    "file_system.read_file": ("Read", {"file_path": "file_path"}, {"offset", "limit"}),
+    "file_system.write_file": ("Write", {"file_path": "file_path", "content": "content"}, set()),
+    "file_system.edit": ("Edit", {"file_path": "file_path", "old_string": "old_string", "new_string": "new_string"},
+                         {"replace_all"}),
+    "skill.read": ("Skill", {"skill": "name"}, set()),
+}
+# Vibe tools that do nothing the limits check: a subagent's own calls come through this hook, and the process
+# tools only read or stop a process that process.start (checked) began.
+VIBE_UNCHECKED = {"agents.spawn", "self.wait", "process.output", "process.list", "process.stop", "ui.ask_user_question",
+                  "vibe.todo"}
+VIBE_NO_ASK = (" Mistral Vibe can't ask the CEO from a hook, so the call is blocked. Don't retry: tell the CEO what "
+               "you meant to do and why; they can do it themselves.")
+def vibe_name(tool):
+    """A Vibe MCP or connector tool -> its mcp__ name for the MCP rules, or ""."""
+    m = re.fullmatch(r"mcp_([A-Za-z0-9_$]+)\.([A-Za-z0-9_$]+)", tool)
+    if m:
+        server, name = m.groups()
+    elif re.fullmatch(r"connector_[A-Za-z0-9_$]+", tool):
+        server, name = "connector", tool[len("connector_"):]
+    else:
+        return ""
+    # The MCP rules read the part after the last "__": a doubled "_" inside the name must not hide its verb.
+    return f"mcp__{server}__{re.sub(r'_{2,}', '_', name)}"
+
+
+def vibe_call(raw):
+    """Vibe's pre_tool event (the raw stdin) -> the call judge() checks. Denies what it can't read."""
+    global LAST_EVENT
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        ev = None
+    ev = ev if isinstance(ev, dict) else {}
+    LAST_EVENT = ev  # the log names the tool as Vibe called it
+    tool, inp, cwd = ev.get("tool_name"), ev.get("tool_input"), ev.get("cwd")
+    why = ""
+    if ev.get("hook_event_name") != "pre_tool":
+        why = "not a pre_tool event"
+    elif not isinstance(tool, str) or not tool:
+        why = "no tool name"
+    elif not isinstance(inp, dict):
+        why = "arguments that aren't an object"
+    elif not isinstance(cwd, str) or not os.path.isabs(cwd):
+        why = "no session folder"
+    if why:
+        deny(f"juvant-os hard limits: this Mistral Vibe call can't be checked ({why}), so it is blocked.")
+    call = {"session_id": str(ev.get("session_id") or ""), "cwd": cwd, "tool_name": tool, "tool_input": inp}
+    if tool in VIBE_UNCHECKED:
+        return call
+    mcp = vibe_name(tool)
+    if mcp:
+        return dict(call, tool_name=mcp)
+    if tool not in VIBE_CALLS:
+        deny(f"juvant-os hard limits: the limits don't know Mistral Vibe's tool {one_line(tool, 60)!r}, so it is "
+             "blocked. Use bash or the file tools; if this tool is needed, tell the CEO.")
+    name, args, inert = VIBE_CALLS[tool]
+    extra = sorted(set(inp) - set(args.values()) - inert)
+    missing = [v for v in args.values() if not isinstance(inp.get(v), str)]
+    if extra or missing:
+        deny(f"juvant-os hard limits: Mistral Vibe's {tool} came "
+             + (f"with `{extra[0]}`" if extra else f"without `{missing[0]}`")
+             + ", which the limits can't check, so it is blocked.")
+    out = {mine: inp[theirs] for mine, theirs in args.items()}
+    if "file_path" in out:  # Vibe sends paths relative to the session folder; the checks resolve them from the repo
+        out["file_path"] = os.path.join(cwd, os.path.expanduser(out["file_path"]))
+    return dict(call, tool_name=name, tool_input=out)
+
+
+def vibe_reply(verdict):
+    """A Verdict in Vibe's pre_tool answer. Exits."""
+    emit({"decision": "deny", "reason": verdict.reason})
+    sys.exit(0)
+
+
+def cmd_vibe_limits():
+    global HOST
+    HOST = "vibe"
+    judge(vibe_call(sys.stdin.read()))
+    if hasattr(signal, "setitimer"):
+        signal.setitimer(signal.ITIMER_REAL, 0)  # a timeout after this line would add a second answer
+    emit({"decision": "allow"})
 
 
 # ── .claude/ protection (the hard limits must not edit themselves) ───────────
