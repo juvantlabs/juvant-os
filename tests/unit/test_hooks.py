@@ -751,6 +751,24 @@ class OtherHosts(HookCase):
         self.assertEqual(self.decision("Write", {"file_path": "a.md", "content": self.KEY}), "deny")
 
 
+def slow_hook(repo):
+    """A copy of the hook whose check waits for the timeout: the alarm fires inside the check every time, however
+    fast the machine (a check that ends first would allow, and the test would prove nothing)."""
+    with open(SCRIPT, encoding="utf-8") as f:
+        src = f.read()
+    hold = '    tool = ev["tool_name"]\n    inp = ev["tool_input"]\n'
+    assert src.count("CHECK_SECONDS = 25") == 1 and src.count(hold) == 1
+    src = src.replace("CHECK_SECONDS = 25", "CHECK_SECONDS = 0.05").replace(hold, "    signal.pause()\n" + hold)
+    slow = os.path.join(repo, "slow")
+    os.makedirs(slow)
+    for name in ("limits.json", "nudges.json"):
+        shutil.copy(os.path.join(HOOKS, name), slow)
+    wrapper = os.path.join(slow, "juvant_hooks.py")
+    with open(wrapper, "w", encoding="utf-8") as f:
+        f.write(src)
+    return wrapper
+
+
 class Engine(HookCase):
     """judge() is the engine: a call in, a Verdict raised or nothing. No stdin, no stdout, no exit."""
     def engine(self):
@@ -793,16 +811,7 @@ class Engine(HookCase):
         self.assertFalse(issubclass(h.Verdict, Exception), "an `except Exception` in a check would let the call through")
 
     def test_the_timeout_still_denies(self):
-        # The alarm can fire anywhere in the check, or in the nudge after it: the answer is a deny either way.
-        src = open(SCRIPT, encoding="utf-8").read().replace("CHECK_SECONDS = 25", "CHECK_SECONDS = 0.001")
-        self.assertNotIn("CHECK_SECONDS = 25", src)
-        slow = os.path.join(self.repo, "slow")
-        os.makedirs(slow)
-        for name in ("limits.json", "nudges.json"):
-            shutil.copy(os.path.join(HOOKS, name), slow)
-        wrapper = os.path.join(slow, "juvant_hooks.py")
-        with open(wrapper, "w", encoding="utf-8") as f:
-            f.write(src)
+        wrapper = slow_hook(self.repo)
         for _ in range(3):
             rc, out, _ = self.run_hook("limits", {"tool_name": "Bash", "tool_input": {"command": "git status"}}, wrapper)
             self.assertEqual(rc, 2, out)
@@ -885,19 +894,7 @@ class VibeHost(HookCase):
                 self.assertEqual(self.vibe(tool, {"name": "x", "message": "rm -rf /"})[0], "allow")
 
     def test_the_timeout_denies_in_vibes_format(self):
-        # The check waits for the alarm: it fires inside the check every time, however fast the machine.
-        with open(SCRIPT, encoding="utf-8") as f:
-            src = f.read().replace("CHECK_SECONDS = 25", "CHECK_SECONDS = 0.05")
-        hold = '    tool = ev["tool_name"]\n    inp = ev["tool_input"]\n'
-        self.assertEqual(src.count(hold), 1)
-        src = src.replace(hold, "    signal.pause()\n" + hold)
-        slow = os.path.join(self.repo, "slow")
-        os.makedirs(slow)
-        for name in ("limits.json", "nudges.json"):
-            shutil.copy(os.path.join(HOOKS, name), slow)
-        wrapper = os.path.join(slow, "juvant_hooks.py")
-        with open(wrapper, "w", encoding="utf-8") as f:
-            f.write(src)
+        wrapper = slow_hook(self.repo)
         for _ in range(3):
             d, reason = self.vibe("file_system.bash", {"command": "git status"}, script=wrapper)
             self.assertEqual(d, "deny")
