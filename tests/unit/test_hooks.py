@@ -747,6 +747,71 @@ class OtherHosts(HookCase):
         self.assertEqual(self.decision("Write", {"file_path": "a.md", "content": self.KEY}), "deny")
 
 
+class Engine(HookCase):
+    """judge() is the engine: a call in, a Verdict raised or nothing. No stdin, no stdout, no exit."""
+    def engine(self):
+        old = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = self.repo
+        try:
+            return load_hooks_module()
+        finally:
+            if old is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR")
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = old
+
+    def verdict(self, h, tool, inp):
+        try:
+            h.judge({"tool_name": tool, "tool_input": inp, "session_id": "s", "cwd": self.repo})
+        except h.Verdict as v:
+            return v.decision
+        return "allow"
+
+    def test_judge_decides_without_a_process(self):
+        h = self.engine()
+        self.assertEqual(self.verdict(h, "Bash", {"command": "git push --force"}), "deny")
+        self.assertEqual(self.verdict(h, "Edit", {"file_path": ".claude/settings.json", "old_string": "a",
+                                                  "new_string": "b"}), "ask")
+        self.assertEqual(self.verdict(h, "Bash", {"command": "ls"}), "allow")
+        self.assertEqual(self.verdict(h, P_LOCAL + "outlook_send_mail", {}), "deny")
+
+    def test_same_decisions_as_the_hook(self):
+        h = self.engine()
+        for tool, inp in (("Bash", {"command": "git push --force"}), ("Bash", {"command": "touch .claude/x"}),
+                          ("Bash", {"command": "git status"}), ("Write", {"file_path": "a.md", "content": "AKIA" + "ABCDEFGHIJKLMNOP"}),
+                          ("Read", {"file_path": "README.md"}), (P_CLOUD + "teams_send_chat_message", {})):
+            with self.subTest(tool=tool, inp=inp):
+                self.assertEqual(self.verdict(h, tool, inp), self.decision(tool, inp))
+
+    def test_a_verdict_is_not_an_exception(self):
+        h = self.engine()
+        self.assertTrue(issubclass(h.Verdict, BaseException))
+        self.assertFalse(issubclass(h.Verdict, Exception), "an `except Exception` in a check would let the call through")
+
+    def test_the_timeout_still_denies(self):
+        # The alarm can fire anywhere in the check, or in the nudge after it: the answer is a deny either way.
+        src = open(SCRIPT, encoding="utf-8").read().replace("CHECK_SECONDS = 25", "CHECK_SECONDS = 0.001")
+        self.assertNotIn("CHECK_SECONDS = 25", src)
+        slow = os.path.join(self.repo, "slow")
+        os.makedirs(slow)
+        for name in ("limits.json", "nudges.json"):
+            shutil.copy(os.path.join(HOOKS, name), slow)
+        wrapper = os.path.join(slow, "juvant_hooks.py")
+        with open(wrapper, "w", encoding="utf-8") as f:
+            f.write(src)
+        for _ in range(3):
+            rc, out, _ = self.run_hook("limits", {"tool_name": "Bash", "tool_input": {"command": "git status"}}, wrapper)
+            self.assertEqual(rc, 2, out)
+            self.assertIn("took too long", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_the_claude_code_adapter(self):
+        h = self.engine()
+        call = h.claude_code_call(json.dumps({"tool_name": "Monitor", "tool_input": {"command": "ls", "description": "d"}}))
+        self.assertEqual((call["tool_name"], call["tool_input"]), ("Bash", {"command": "ls"}))
+        with self.assertRaises(h.Verdict) as c:
+            h.claude_code_call(json.dumps({"tool_name": "x-send_mail", "tool_input": {}}))
+        self.assertEqual(c.exception.decision, "deny")
+
 class MonitorCommands(HookCase):
     """Monitor runs a shell command: it gets every Bash rule, with the same decision."""
     def test_monitor_is_checked_like_bash(self):
