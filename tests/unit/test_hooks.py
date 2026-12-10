@@ -885,7 +885,12 @@ class VibeHost(HookCase):
                 self.assertEqual(self.vibe(tool, {"name": "x", "message": "rm -rf /"})[0], "allow")
 
     def test_the_timeout_denies_in_vibes_format(self):
-        src = open(SCRIPT, encoding="utf-8").read().replace("CHECK_SECONDS = 25", "CHECK_SECONDS = 0.001")
+        # The check waits for the alarm: it fires inside the check every time, however fast the machine.
+        with open(SCRIPT, encoding="utf-8") as f:
+            src = f.read().replace("CHECK_SECONDS = 25", "CHECK_SECONDS = 0.05")
+        hold = '    tool = ev["tool_name"]\n    inp = ev["tool_input"]\n'
+        self.assertEqual(src.count(hold), 1)
+        src = src.replace(hold, "    signal.pause()\n" + hold)
         slow = os.path.join(self.repo, "slow")
         os.makedirs(slow)
         for name in ("limits.json", "nudges.json"):
