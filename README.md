@@ -176,7 +176,11 @@ vibe
 
 Start `vibe` in the company folder itself, not a subfolder, and trust the folder when Vibe asks: otherwise it reads neither the instructions nor the skills nor the advisors.
 
-Setup also adds a guard to `~/.vibe/hooks.toml`. On this computer, it applies the hard limits in this company's folders even when Vibe doesn't load the company's own settings: an untrusted folder or a subfolder. On another computer, run `bash .claude/skills/update/update.sh` once in the company to add the guard there. When the company's own hook is loaded, Vibe shows the line `Duplicate hook name: 'juvant-limits'`: that's the guard giving way to it.
+**The guard.** Vibe applies the company's hard limits only when it loads the company's settings, and it loads them only in a trusted company folder. For the other cases (a folder not trusted yet, a subfolder), setup also writes a guard into your own Vibe settings, `~/.vibe/hooks.toml`, which applies the hard limits to this company anyway.
+
+The guard is in your user folder, not in the company repository, so it exists only on the computer where you ran setup. Anyone who opens the company with Vibe on another computer runs `bash .claude/skills/update/update.sh` in it once, to add the guard there.
+
+When both are loaded, Vibe shows `Duplicate hook name: 'juvant-limits'`. That's expected: Vibe keeps the company's own hook and skips the guard, so the limits run once.
 
 Add `--country it` for the Italian pack. You can also pass `--ceo`, `--cos`, `--legal`, `--finance` and `--ethics` names; the Chief of Staff fills in whatever you leave out with you.
 
