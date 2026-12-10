@@ -1073,7 +1073,8 @@ CLAUDE_TOOLS = {"Agent", "Task", "TaskCreate", "TaskGet", "TaskList", "TaskOutpu
                 "BashOutput", "KillShell", "RemoteTrigger", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList",
                 "SendFeedback", "Yield", "NotebookRead", "LSP", "SlashCommand", "ReadNotifications", "ReportFindings",
                 "Workflow", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool", "McpTaskCheck",
-                "FetchInboxMessage", "SendToProject", "SendToProjectContext", "EndConversation", "DesignSync"}
+                "FetchInboxMessage", "SendToProject", "SendToProjectContext", "EndConversation", "DesignSync",
+                "Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck"}
 ACTION_KEYS = FOREIGN_KEYS | {"command", "file_path", "path", "notebook_path", "content", "new_string", "old_string",
                               "new_source", "edits", "target", "destination"}
 BUILTIN_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")

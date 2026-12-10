@@ -735,6 +735,9 @@ class OtherHosts(HookCase):
                           ("NotebookEdit", {"notebook_path": "a.ipynb", "new_source": "", "edit_mode": "delete", "cell_id": "c"}),
                           ("Monitor", {"command": "tail -f README.md", "description": "d", "timeout_ms": 1000}),
                           ("Yield", {}), ("ListAgents", {}),
+                          ("Artifact", {"path": "page.html", "content": "<!DOCTYPE html><p>x</p>", "title": "t"}),
+                          ("ArtifactComments", {"path": "page.html"}), ("ArtifactData", {"path": "page.html", "content": "{}"}),
+                          ("ArtifactCheck", {"path": "page.html"}),
                           ("SendMessage", {"to": "x", "message": "m"}), ("AnyNewTool", {"query": "q", "id": 3}),
                           ("mcp__m365-graph__m365-graph_list_events", {}), ("mcp__plugin_x_y__z", {"q": "x"}),
                           ("mcp___scope_x__tool", {})):
