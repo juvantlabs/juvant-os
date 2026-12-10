@@ -183,7 +183,7 @@ if [[ -z "$HOST" && -f "$TARGET/.claude/juvant-os.json" ]]; then
   HOST="$(sed -n 's/.*"host": "\([a-z-]*\)".*/\1/p' "$TARGET/.claude/juvant-os.json")"
 fi
 HOST="${HOST:-claude-code}"
-[[ "$HOST" == claude-code || "$HOST" == vibe ]] || { echo "update: unknown host '$HOST' in .claude/juvant-os.json" >&2; exit 2; }
+[[ "$HOST" == claude-code || "$HOST" == vibe || "$HOST" == copilot ]] || { echo "update: unknown host '$HOST' in .claude/juvant-os.json" >&2; exit 2; }
 export JUVANT_OS_HOST="$HOST"
 
 # Country pack: the code passed now, else the one recorded at the last install.

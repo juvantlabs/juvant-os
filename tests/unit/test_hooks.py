@@ -4,6 +4,7 @@ import random
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,15 +24,15 @@ class HookCase(unittest.TestCase):
         self.repo = tempfile.mkdtemp(prefix="jv2-")
         self.addCleanup(shutil.rmtree, self.repo, True)
 
-    def run_hook(self, sub, event, script=SCRIPT):
-        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo)
+    def run_hook(self, sub, event, script=SCRIPT, env=None):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo, **(env or {}))
         p = subprocess.run([sys.executable, script, sub], input=json.dumps(event),
                            capture_output=True, text=True, env=env, timeout=20)
         out = json.loads(p.stdout) if p.stdout.strip() else {}
         return p.returncode, out, p.stderr
 
-    def decision(self, tool, tool_input=None, script=SCRIPT):
-        rc, out, _ = self.run_hook("limits", {"tool_name": tool, "tool_input": tool_input or {}}, script)
+    def decision(self, tool, tool_input=None, script=SCRIPT, env=None):
+        rc, out, _ = self.run_hook("limits", {"tool_name": tool, "tool_input": tool_input or {}}, script, env)
         d = out.get("hookSpecificOutput", {}).get("permissionDecision")
         if rc == 2:
             self.assertEqual(d, "deny", "exit 2 must come with a deny decision")
@@ -846,6 +847,154 @@ class ArtifactTools(HookCase):
                 self.assertEqual(self.decision(tool, inp), "allow")
 
 
+class CopilotHost(HookCase):
+    """limits under GitHub Copilot (COPILOT_CLI=1): Copilot's arguments through the same engine, in its answer."""
+    def copilot(self, tool, inp, cwd=None, script=SCRIPT, **event):
+        ev = dict({"hook_event_name": "PreToolUse", "session_id": "c1", "timestamp": "2026-12-10T10:00:00Z",
+                   "cwd": cwd or self.repo, "tool_name": tool, "tool_input": inp, "tool_use_id": "t1"}, **event)
+        rc, out, err = self.run_hook("limits", ev, script, env={"COPILOT_CLI": "1"})
+        d = out.get("permissionDecision")
+        if rc == 2:
+            self.assertEqual(d, "deny", "exit 2 must come with a deny decision")
+            self.assertIn(out.get("permissionDecisionReason", "x")[:20], err)
+            return "deny", out["permissionDecisionReason"]
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("hookSpecificOutput", out, "Copilot reads the decision at the top level")
+        return d or "allow", out.get("permissionDecisionReason", "")
+
+    def test_same_engine_as_claude_code(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        f = os.path.join(self.repo, "a.md")
+        for tool, inp, mine, theirs in (
+                ("Bash", {"command": "git push --force origin main", "description": "x"}, "Bash", {"command": "git push --force origin main"}),
+                ("Bash", {"command": "git status", "description": "x", "mode": "sync", "initial_wait": 5}, "Bash", {"command": "git status"}),
+                ("write_bash", {"shellId": "s1", "input": "git push --force"}, "Bash", {"command": "git push --force"}),
+                ("Read", {"path": f, "view_range": [1, 2]}, "Read", {"file_path": f}),
+                ("Write", {"path": "a.md", "file_text": key}, "Write", {"file_path": f, "content": key}),
+                ("Edit", {"path": "a.md", "old_str": "a", "new_str": key}, "Edit", {"file_path": f, "old_string": "a", "new_string": key}),
+                ("Edit", {"command": "create", "path": ".claude/settings.json", "file_text": "{}"}, "Write",
+                 {"file_path": ".claude/settings.json", "content": "{}"}),
+                ("Edit", "*** Begin Patch\n*** Add File: b.md\n+" + key + "\n*** End Patch\n", "Write", {"file_path": "b.md", "content": key}),
+                ("Edit", "*** Begin Patch\n*** Update File: a.md\n@@\n-x\n+y\n*** End Patch\n", "Edit",
+                 {"file_path": f, "old_string": "x", "new_string": "y"}),
+                ("Grep", {"pattern": "x", "paths": self.repo, "output_mode": "content"}, "Grep", {"pattern": "x", "path": self.repo}),
+                ("Glob", {"pattern": "*.md", "paths": self.repo}, "Glob", {"pattern": "*.md", "path": self.repo}),
+                ("skill", {"skill": "wrap-up"}, "Skill", {"skill": "wrap-up"}),
+                ("Agent", {"description": "d", "prompt": "p", "agent_type": "legal", "name": "n", "mode": "sync"}, "Agent", {"prompt": "p"})):
+            with self.subTest(tool=tool, inp=inp):
+                self.assertEqual(self.copilot(tool, inp)[0], self.decision(mine, theirs))
+
+    def test_patches_are_read_whole(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        two = "*** Begin Patch\n*** Add File: ok.md\n+fine\n*** Update File: x.md\n@@\n-a\n+" + key + "\n*** End Patch"
+        self.assertEqual(self.copilot("Edit", two)[0], "deny", "the second file's text is scanned too")
+        moved = "*** Begin Patch\n*** Update File: a.md\n*** Move to: .claude/hooks/x.py\n@@\n-a\n+b\n*** End Patch"
+        self.assertEqual(self.copilot("Edit", moved)[0], "ask", "a move into .claude is a write there")
+        gone = "*** Begin Patch\n*** Delete File: .claude/hooks/juvant_hooks.py\n*** End Patch"
+        self.assertEqual(self.copilot("Edit", gone)[0], "ask")
+        self.assertEqual(self.copilot("Edit", {"patch": "*** Begin Patch\n*** Add File: n.md\n+hi\n*** End Patch"})[0], "allow")
+        for bad in ("*** Add File: a.md\n+x", "*** Begin Patch\n+x\n*** End Patch",
+                    "*** Begin Patch\n*** Add File: a.md\n+x\n*** End Patch\n*** Add File: b.md",
+                    "*** Begin Patch\n*** Add File: a.md\n+x", "*** Begin Patch\n*** Copy File: a.md\n*** End Patch"):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.copilot("Edit", bad)[0], "deny")
+
+    def test_a_command_runs_where_it_was_checked(self):
+        """Copilot's shell keeps its folder between calls; its event doesn't say so. The command goes back with a cd."""
+        ev = {"hook_event_name": "PreToolUse", "session_id": "c1", "cwd": self.repo, "tool_name": "Bash",
+              "tool_input": {"command": "cat > notes.md <<'EOF'\nhi\nEOF", "description": "d", "shellId": "s1"}}
+        rc, out, _ = self.run_hook("limits", ev, env={"COPILOT_CLI": "1"})
+        self.assertEqual(rc, 0)
+        args = out["modifiedArgs"]
+        self.assertEqual((args["description"], args["shellId"]), ("d", "s1"), "the other arguments stay")
+        self.assertTrue(args["command"].startswith("cd -- " + shlex.quote(self.repo) + " && { "))
+        p = subprocess.run(["bash", "-c", "cd /tmp && " + args["command"] + " && pwd"], capture_output=True, text=True)
+        self.assertEqual(p.stdout.strip(), os.path.realpath(self.repo) if p.stdout.strip() != self.repo else self.repo)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "notes.md")), "a heredoc still works inside the braces")
+        ev["tool_input"]["command"] = "echo x > .claude/settings.json"
+        rc, out, _ = self.run_hook("limits", ev, env={"COPILOT_CLI": "1"})
+        self.assertEqual(out["permissionDecision"], "ask")
+        self.assertIn("modifiedArgs", out, "confirmed, it runs where it was checked")
+
+    def test_review_findings(self):
+        """Ways around the adapter found by an independent review: each is blocked or asks."""
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        for patch, want in (
+                ("*** Begin Patch\n*** Add File: a.txt\n+hi\n *** Add File: .claude/settings.json\n+{}\n*** End Patch", "deny"),
+                ("*** Begin Patch\n*** Update File: a.txt\n@@\n *** Add File: .claude/settings.json\n+{}\n*** End Patch", "deny"),
+                ("*** Begin Patch\n*** Add File:  .claude/settings.json\n+{}\n*** End Patch", "ask"),
+                ("*** Begin Patch\n*** Add File: a.txt\n context\n*** End Patch", "deny"),
+                ("*** Begin Patch\n*** Add File: .claude/settings.json\n+{}\n*** Add File: b.txt\n+" + key + "\n*** End Patch", "deny"),
+                ("*** Begin Patch\r\n*** Update File: a.txt\r\n@@\r\n-a\r\n\r\n+b\r\n*** End Patch\r\n", "allow")):
+            with self.subTest(patch=patch):
+                self.assertEqual(self.copilot("Edit", patch)[0], want)
+        self.assertEqual(self.copilot("write_bash", {"shellId": "s", "input": "ls\n"})[0], "deny")
+        for tool in ("merge_pull_request", "create_issue", "add_issue_comment", "push_files", "create_branch", "fork_repository"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.copilot("github-mcp-server-" + tool, {"owner": "o", "repo": "r"})[0], "ask")
+        self.assertEqual(self.copilot("github-mcp-server-get_file_contents", {"owner": "o", "repo": "r"})[0], "allow")
+
+    def test_paths_are_relative_to_the_session_folder(self):
+        sub = os.path.join(self.repo, "notes")
+        os.makedirs(sub)
+        self.assertEqual(self.copilot("Edit", {"path": "../.claude/settings.json", "old_str": "a", "new_str": "b"}, cwd=sub)[0], "ask")
+        self.assertEqual(self.copilot("Write", {"path": "x.md", "file_text": "hi"}, cwd=sub)[0], "allow")
+
+    def test_mcp_names(self):
+        with open(os.path.join(self.repo, ".mcp.json"), "w") as f:
+            json.dump({"mcpServers": {"m365": {}, "m365-mail": {}}}, f)
+        self.assertEqual(self.copilot("m365-outlook_send_mail", {})[0], self.decision(P_LOCAL + "outlook_send_mail", {}))
+        self.assertEqual(self.copilot("m365-mail-m365-mail_create_draft", {})[0], "allow")
+        self.assertEqual(self.copilot("github-mcp-server-search_users", {"query": "x"})[0], "allow")
+        d, why = self.copilot("someserver-delete_everything", {})
+        self.assertEqual(d, "deny")
+        self.assertIn("don't know GitHub Copilot's tool", why)
+        self.assertEqual(self.copilot("m365-" + "x" * 70, {})[0], "deny", "a name cut at 64 characters")
+
+    def test_what_it_cant_read_is_denied(self):
+        for tool, inp, event in (("Bash", {"command": "ls", "secret_mode": 1}, {}), ("Bash", {}, {}),
+                                 ("Read", {"file_path": "a.md"}, {}), ("Write", {"path": "a.md", "content": "x"}, {}),
+                                 ("Edit", {"path": "a.md", "command": "undo_edit"}, {}), ("Edit", ["x"], {}),
+                                 ("skill", {"skill": "x", "args": "y"}, {}), ("Grep", {"pattern": "x", "paths": [1]}, {}),
+                                 ("Shell", {"command": "ls"}, {}), ("Bash", {"command": "ls"}, {"cwd": "rel"}),
+                                 ("Bash", {"command": "ls"}, {"hook_event_name": "PostToolUse"})):
+            with self.subTest(tool=tool, inp=inp, event=event):
+                self.assertEqual(self.copilot(tool, inp, **event)[0], "deny")
+
+    def test_unchecked_tools_pass(self):
+        for tool in ("read_bash", "list_agents", "WebFetch", "AskUserQuestion", "report_intent", "sql"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.copilot(tool, {"x": 1})[0], "allow")
+
+    def test_a_subagent_is_who_it_says(self):
+        os.makedirs(os.path.join(self.repo, "memory"))
+        os.makedirs(os.path.join(self.repo, "docs"))
+        with open(os.path.join(self.repo, "docs", "nda.md"), "w") as f:
+            f.write("x")
+        with open(os.path.join(self.repo, "memory", "private.md"), "w") as f:
+            f.write("| File | Readers | Why | Added |\n|---|---|---|---|\n| docs/nda.md | legal | nda | 2026-12-10 |\n")
+        f = os.path.join(self.repo, "docs", "nda.md")
+        self.assertEqual(self.copilot("Read", {"path": f}, agent_type="legal", agent_id="a1", session_id="a1")[0], "allow")
+        self.assertEqual(self.copilot("Read", {"path": f}, agent_type="finance", agent_id="a2", session_id="a2")[0], "deny")
+
+    def test_an_ask_stays_an_ask(self):
+        d, why = self.copilot("Write", {"path": ".claude/settings.json", "file_text": "{}"})
+        self.assertEqual(d, "ask")
+        self.assertIn("protect-claude-dir", why)
+        self.assertEqual(self.state("activity.jsonl")[-1]["event"], "limits_ask")
+
+    def test_context_in_copilots_format(self):
+        with open(os.path.join(self.repo, "manifesto.md"), "w") as f:
+            f.write("# Acme manifesto\n")
+        rc, out, _ = self.run_hook("subagent-start", {"agent_type": "legal", "session_id": "c1"}, env={"COPILOT_CLI": "1"})
+        self.assertIn("Acme manifesto", out["additionalContext"])
+        rc, out, _ = self.run_hook("session-start", {"session_id": "c1", "source": "new", "cwd": self.repo},
+                                   env={"COPILOT_CLI": "1"})
+        self.assertEqual(rc, 0)
+        self.assertIn("additionalContext", out)
+        self.assertNotIn("hookSpecificOutput", out)
+
+
 class VibeHost(HookCase):
     """vibe-limits: Mistral Vibe's pre_tool event through the same engine, answered in Vibe's format."""
     def vibe(self, tool, inp, cwd=None, script=SCRIPT, **event):
@@ -959,6 +1108,49 @@ class ClaudeDirProtection(HookCase):
                          os.path.join(self.repo, ".claude", "agents", "legal.md"), ".claude/x/../hooks/a"):
                 with self.subTest(tool=tool, path=path):
                     self.assertEqual(self.decision(tool, {"file_path": path, **args}), "ask")
+
+    def test_every_programs_settings_ask(self):
+        """Mistral Vibe and Copilot read hooks from these too: an agent writing them could turn the limits off."""
+        homes = tempfile.mkdtemp(prefix="jv2-homes-")
+        self.addCleanup(shutil.rmtree, homes, True)
+        vibe, copilot = os.path.join(homes, "vibe-home"), os.path.join(homes, "copilot-home")
+        env = {"VIBE_HOME": vibe, "COPILOT_HOME": copilot}
+        for path in (".vibe/hooks.toml", ".vibe/config.toml", ".github/hooks/juvant.json",
+                     ".github/copilot/settings.json", ".github/copilot/settings.local.json", ".GitHub/Hooks/x.json",
+                     os.path.join(vibe, "hooks.toml"), os.path.join(copilot, "hooks", "a.json"),
+                     os.path.join(copilot, "settings.json"), os.path.join(copilot, "config.json")):
+            with self.subTest(path=path):
+                self.assertEqual(self.decision("Write", {"file_path": path, "content": "x"}, env=env), "ask")
+        os.makedirs(os.path.join(self.repo, ".github", "hooks"))  # removing .github removes them
+        for c in ("echo '{}' > .github/hooks/x.json", "sed -i '' s/a/b/ .vibe/hooks.toml",
+                  f"rm {vibe}/hooks.toml", f"cp /tmp/x {copilot}/settings.json", "cd .github && echo x > hooks/a.json",
+                  "printf '{\"disableAllHooks\": true}' > .github/copilot/settings.json", "rm -rf .vibe",
+                  "rm -rf .github", "mv .github /tmp/old"):
+            with self.subTest(c=c):
+                self.assertEqual(self.decision("Bash", {"command": c}, env=env), "ask")
+        for c in ("echo x > .github/./hooks/h.json", "echo x > .github/workflows/../hooks/h.json",
+                  "cd .github/workflows && echo x > ../hooks/h.json", "cd .github/workflows; cd ..; echo x > hooks/h.json",
+                  "python3 -c \"open('.github/workflows/../hooks/a.json','w')\"", "mv /tmp/evil/hooks .github/",
+                  "cp -r /tmp/evil/. .github", "ln -s /tmp/evil/hooks .github/", "git clone https://x.invalid/r .github"):
+            with self.subTest(c=c):
+                self.assertEqual(self.decision("Bash", {"command": c}, env=env), "ask")
+        moved = tempfile.mkdtemp(prefix=".jv2-moved-", dir=os.path.expanduser("~"))
+        self.addCleanup(shutil.rmtree, moved, True)
+        rel = os.path.basename(moved)
+        for c in (f"echo x > ~/{rel}/config.toml", f"echo x > $HOME/{rel}/config.toml", f"cd ~ && echo x > {rel}/hooks.toml",
+                  f"cd $HOME/{rel} && echo x > config.toml"):
+            with self.subTest(c=c):
+                self.assertEqual(self.decision("Bash", {"command": c}, env={"VIBE_HOME": moved}), "ask")
+        for path in (".github/workflows/ci.yml", os.path.join(copilot, "session-state", "s1", "plan.md"),
+                     os.path.join(vibe, "logs", "x.log"), "docs/.vibe-notes.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.decision("Write", {"file_path": path, "content": "x"}, env=env), "allow")
+        for c in ("echo x > .github/workflows/ci.yml", "cat .vibe/hooks.toml", f"ls {copilot}/hooks",
+                  "python3 - <<'EOF'\np = '.github/workflows/ci.yml'\nopen(p, 'w').write('x')\nEOF",
+                  "cd .github/workflows && echo x > ci.yml",
+                  f"echo x > {copilot}/session-state/s1/plan.md", "git diff .github"):
+            with self.subTest(c=c):
+                self.assertEqual(self.decision("Bash", {"command": c}, env=env), "allow")
 
     def test_writes_elsewhere_allowed(self):
         for path in ("memory/decisions/a.md", "CLAUDE.md", os.path.expanduser("~/.claude/projects/x/memory/m.md"),
@@ -2437,6 +2629,95 @@ class Registration(HookCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CopilotCompany(HookCase):
+    """A company on GitHub Copilot: fix-registration writes the guard and turns the Claude Code-only skills off."""
+    def setUp(self):
+        super().setUp()
+        self.home = tempfile.mkdtemp(prefix="jv2-copilot-home-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.repo = os.path.realpath(self.repo)
+        shutil.copytree(os.path.join(HOOKS), os.path.join(self.repo, ".claude", "hooks"))
+        shutil.copy(os.path.join(ROOT, "framework", "templates", "settings.json"), os.path.join(self.repo, ".claude"))
+        self.write(".claude/juvant-os.json", json.dumps({"version": "v2.3.0", "host": "copilot"}))
+        self.guard = os.path.join(self.home, "hooks", "juvant-os.json")
+
+    def write(self, rel, text):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def fix(self, repo=None):
+        p = subprocess.run([sys.executable, SCRIPT, "fix-registration"], capture_output=True, text=True,
+                           env=dict(os.environ, CLAUDE_PROJECT_DIR=repo or self.repo, COPILOT_HOME=self.home), timeout=20)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p
+
+    def run_guard(self, cwd, event):
+        command = json.load(open(self.guard))["hooks"]["PreToolUse"][0]["bash"]
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "COPILOT_CLI")}
+        return subprocess.run(["bash", "-c", command], cwd=cwd, input=json.dumps(event), capture_output=True,
+                              text=True, env=dict(env, COPILOT_HOME=self.home), timeout=20)
+
+    def test_guard_and_skills(self):
+        self.write(".github/copilot/settings.json", json.dumps({"disabledSkills": ["mine"], "other": 1}))
+        self.fix()
+        settings = json.load(open(os.path.join(self.repo, ".github", "copilot", "settings.json")))
+        self.assertEqual(settings["other"], 1, "the company's own keys stay")
+        self.assertEqual(settings["disabledSkills"], ["mine", "dashboard", "long-task", "start-collaborator"])
+        guard = json.load(open(self.guard))
+        self.assertEqual(guard["version"], 1)
+        self.assertIn(self.repo, guard["hooks"]["PreToolUse"][0]["comment"])
+        before = open(self.guard).read()
+        self.assertEqual(self.fix().stdout, "", "a second run changes nothing")
+        self.assertEqual(open(self.guard).read(), before)
+
+    def test_the_guard_checks_companies_only(self):
+        self.fix()
+        sub = os.path.join(self.repo, "notes")
+        os.makedirs(sub)
+        push = {"hook_event_name": "PreToolUse", "session_id": "g", "cwd": sub, "tool_name": "Bash",
+                "tool_input": {"command": "git push --force origin main"}}
+        p = self.run_guard(sub, push)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["permissionDecision"], "deny")
+        other = tempfile.mkdtemp(prefix="jv2-elsewhere-")
+        self.addCleanup(shutil.rmtree, other, True)
+        p = self.run_guard(other, dict(push, cwd=other))
+        self.assertEqual((p.returncode, p.stdout), (0, ""), "outside a company the guard does nothing")
+
+    def test_two_companies_share_the_guard(self):
+        second = os.path.realpath(tempfile.mkdtemp(prefix="jv2-second-"))
+        self.addCleanup(shutil.rmtree, second, True)
+        os.makedirs(os.path.join(second, ".claude"))
+        shutil.copy(os.path.join(self.repo, ".claude", "juvant-os.json"), os.path.join(second, ".claude"))
+        self.fix()
+        self.fix(second)
+        comment = json.load(open(self.guard))["hooks"]["PreToolUse"][0]["comment"]
+        self.assertIn(self.repo, comment)
+        self.assertIn(second, comment)
+
+    def test_bad_settings_are_reported_not_rewritten(self):
+        self.write(".github/copilot/settings.json", "{not json")
+        p = self.fix()
+        self.assertIn("isn't valid JSON", p.stderr)
+        self.assertEqual(open(os.path.join(self.repo, ".github", "copilot", "settings.json")).read(), "{not json")
+
+    def test_session_start_says_what_is_missing(self):
+        env = {"COPILOT_CLI": "1", "COPILOT_HOME": self.home}
+        rc, out, _ = self.run_hook("session-start", {"session_id": "s", "source": "new"}, env=env)
+        self.assertIn("isn't fully set up for GitHub Copilot", out["additionalContext"])
+        self.fix()
+        rc, out, _ = self.run_hook("session-start", {"session_id": "s2", "source": "new"}, env=env)
+        self.assertNotIn("isn't fully set up", out["additionalContext"])
+
+    def test_claude_code_companies_untouched(self):
+        self.write(".claude/juvant-os.json", json.dumps({"version": "v2.3.0", "host": "claude-code"}))
+        self.fix()
+        self.assertFalse(os.path.exists(self.guard))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".github")))
 
 
 class VibeCompany(HookCase):

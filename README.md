@@ -12,8 +12,9 @@ memory you can read in git, and hard limits that hold.
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Runs on Claude Code](https://img.shields.io/badge/runs%20on-Claude%20Code-blueviolet)](https://docs.anthropic.com/en/docs/claude-code)
 [![Runs on Mistral Vibe](https://img.shields.io/badge/runs%20on-Mistral%20Vibe-orange)](https://github.com/mistralai/mistral-vibe)
+[![Runs on GitHub Copilot CLI](https://img.shields.io/badge/runs%20on-GitHub%20Copilot%20CLI-black)](https://github.com/github/copilot-cli)
 
-[**Quick start**](#-quick-start) · [**How it works**](#%EF%B8%8F-how-it-works) · [**Hard limits**](#%EF%B8%8F-hard-limits) · [**Claude Code or Vibe**](#-claude-code-or-mistral-vibe) · [**Skills**](#-skills) · [**Extensions**](#-extensions) · [**Try Morvento**](#-try-it-on-morvento)
+[**Quick start**](#-quick-start) · [**How it works**](#%EF%B8%8F-how-it-works) · [**Hard limits**](#%EF%B8%8F-hard-limits) · [**Claude Code, Vibe or Copilot**](#-claude-code-mistral-vibe-or-github-copilot) · [**Skills**](#-skills) · [**Extensions**](#-extensions) · [**Try Morvento**](#-try-it-on-morvento)
 
 </div>
 
@@ -21,7 +22,7 @@ memory you can read in git, and hard limits that hold.
 
 ## ✨ What is juvant-os?
 
-juvant-os turns a private git repository into a small company's operating system. You open the repository in an agent program, [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Mistral Vibe](https://github.com/mistralai/mistral-vibe), and work from there.
+juvant-os turns a private git repository into a small company's operating system. You open the repository in an agent program, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Mistral Vibe](https://github.com/mistralai/mistral-vibe) or [GitHub Copilot CLI](https://github.com/github/copilot-cli), and work from there.
 
 You, the CEO, talk to one agent: your **Chief of Staff**. It does the small things itself and hands the rest to collaborators. Before anything is signed, sent or paid, **legal**, **finance** and **ethics** read it with fresh eyes. They advise; you decide.
 
@@ -66,7 +67,7 @@ flowchart LR
 
 | Piece | What it is | Where it lives |
 |---|---|---|
-| 🧭 **Chief of Staff** | Your counterpart. Does small work itself, gives bigger work to collaborators, brings decisions back to you with a recommendation. | `CLAUDE.md` (Vibe reads it through `AGENTS.md`, a link to it) |
+| 🧭 **Chief of Staff** | Your counterpart. Does small work itself, gives bigger work to collaborators, brings decisions back to you with a recommendation. | `CLAUDE.md` (Vibe reads it through `AGENTS.md`, a link to it; Copilot reads it directly) |
 | 📜 **Manifesto** | One page: who you are, what you value, how you decide, what you never do, how you sound. | `manifesto.md` |
 | ⚖️💶🌱 **Advisors** | Legal, finance and ethics. Reviewers that return a verdict and findings, never a decision. Each has a name and a role card with your positions: payment terms, liability caps, cash buffer, the lines you hold. | `roles/*.md`, `.claude/agents/` |
 | 🤝 **Collaborators** | Marketing, technology, anything else: agents with a brief and the right skills. | started on demand |
@@ -93,23 +94,25 @@ A company can **add** its own rules in `.claude/limits-company.json`, but never 
 
 ---
 
-## 🔀 Claude Code or Mistral Vibe
+## 🔀 Claude Code, Mistral Vibe or GitHub Copilot
 
-A company runs on one program, chosen at setup. Both run the same Chief of Staff, advisors, memory, skills and hard limits: one rule engine checks the limits, with a small adapter for each program.
+A company runs on one program, chosen at setup. All three run the same Chief of Staff, advisors, memory, skills and hard limits: one rule engine checks the limits, with a small adapter for each program.
 
-| | Claude Code | Mistral Vibe |
-|---|:-:|:-:|
-| Chief of Staff, advisors, memory, manifesto | ✅ | ✅ |
-| Hard limits | ✅ | ✅ |
-| A limit that asks the CEO | asks | blocks, and says why |
-| Files private to some roles | ✅ | only the Chief of Staff's own session reads them |
-| Skills | ✅ all 32 | ✅ all but the three below |
-| Collaborator sessions in the background (`start-collaborator`) | ✅ | ➖ subagents only |
-| Long unattended tasks (`long-task`) | ✅ | ➖ |
-| Dashboard published on claude.ai (`dashboard`) | ✅ | ➖ |
-| Remote Control from your phone | ✅ | ➖ |
+| | Claude Code | Mistral Vibe | GitHub Copilot CLI |
+|---|:-:|:-:|:-:|
+| Chief of Staff, advisors, memory, manifesto | ✅ | ✅ | ✅ |
+| Hard limits | ✅ | ✅ | ✅ |
+| A limit that asks the CEO | asks | blocks, and says why | asks (blocks in `-p` and autopilot) |
+| Files private to some roles | ✅ | only the Chief of Staff's own session reads them | ✅ |
+| Skills | ✅ all 32 | ✅ all but the three below | ✅ all but the three below |
+| Collaborator sessions in the background (`start-collaborator`) | ✅ | ➖ subagents only | ➖ subagents only |
+| Long unattended tasks (`long-task`) | ✅ | ➖ | ➖ |
+| Dashboard published on claude.ai (`dashboard`) | ✅ | ➖ | ➖ |
+| Remote Control from your phone | ✅ | ➖ | ➖ |
 
 Vibe can't ask the CEO from a hook. So a call that Claude Code would put to the CEO, such as a change in `.claude/` or to the private-file registry, is blocked on Vibe: the agent tells the CEO what it meant to do, and the CEO does it themselves.
+
+Copilot reads the company's `.claude/` folder as it is: `CLAUDE.md`, the advisors, the skills and the hooks. Copilot is billed by usage, unlike a flat Claude plan: check its pricing before long sessions.
 
 ---
 
@@ -150,7 +153,7 @@ How to use, write and release one: [juvant-os-extensions](https://github.com/juv
 
 ## 🚀 Quick start
 
-**You need:** `git`, `bash`, `python3` and `curl` on macOS or Linux, plus [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Mistral Vibe](https://github.com/mistralai/mistral-vibe).
+**You need:** `git`, `bash`, `python3` and `curl` on macOS or Linux, plus [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Mistral Vibe](https://github.com/mistralai/mistral-vibe) or [GitHub Copilot CLI](https://github.com/github/copilot-cli).
 
 **1. Get an official release.** juvant-os installs from nothing else:
 
@@ -181,6 +184,16 @@ Start `vibe` in the company folder itself, not a subfolder, and trust the folder
 The guard is in your user folder, not in the company repository, so it exists only on the computer where you ran setup. Anyone who opens the company with Vibe on another computer runs `bash .claude/skills/update/update.sh` in it once, to add the guard there.
 
 When both are loaded, Vibe shows `Duplicate hook name: 'juvant-limits'`. That's expected: Vibe keeps the company's own hook and skips the guard, so the limits run once.
+
+On GitHub Copilot CLI (juvant-os v2.3.0 or later, tested with Copilot CLI 1.0.124), add `--host copilot` and start `copilot`:
+
+```bash
+bash /tmp/juvant-os/setup.sh ~/Projects/acme --company "Acme" --language English --host copilot
+cd ~/Projects/acme && git init
+copilot
+```
+
+Trust the folder when Copilot asks: otherwise it reads neither the instructions nor the skills nor the company's hooks. Like on Vibe, setup writes a guard into your own Copilot settings, `~/.copilot/hooks/juvant-os.json`, which applies the hard limits to this company in a folder that isn't trusted; on another computer, run `bash .claude/skills/update/update.sh` once to add it there. In a trusted folder both run, and the stricter answer wins. Leave Copilot's programmatic tool calling off (the default) in a company folder.
 
 Add `--country it` for the Italian pack. You can also pass `--ceo`, `--cos`, `--legal`, `--finance` and `--ethics` names; the Chief of Staff fills in whatever you leave out with you.
 
@@ -217,7 +230,7 @@ Then try *"review the contract in samples/contracts"* or *"who owes us money?"*.
 | 📚 [`docs/`](docs/) | [Moving from v1](docs/migrating-from-v1.md), and how maintainers change the hooks and review adopter fixes. |
 | 🧳 [`tools/`](tools/) | The v1 to v2 migration script. |
 
-In a company, the framework lives in `.claude/`, and the hard limits in `.claude/hooks/juvant_hooks.py`, with an adapter for each program. On Mistral Vibe, `update` also keeps `.vibe/` (settings, hooks, the advisors as Vibe subagents) and the `AGENTS.md` link.
+In a company, the framework lives in `.claude/`, and the hard limits in `.claude/hooks/juvant_hooks.py`, with an adapter for each program. On Mistral Vibe, `update` also keeps `.vibe/` (settings, hooks, the advisors as Vibe subagents) and the `AGENTS.md` link; on GitHub Copilot, `.github/copilot/settings.json` (the Claude Code-only skills off) and the guard.
 
 ---
 

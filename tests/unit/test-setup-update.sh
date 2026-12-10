@@ -10,6 +10,7 @@ no() { echo "  FAIL $1"; FAIL=$((FAIL+1)); }
 check() { if eval "$2"; then ok "$1"; else no "$1"; fi; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export VIBE_HOME="$T/vibe-home"  # the Mistral Vibe guard goes here, never in the real ~/.vibe
+export COPILOT_HOME="$T/copilot-home"  # and Copilot's, never in the real ~/.copilot
 g() { git -c user.email=t@example.invalid -c user.name=t -c init.defaultBranch=main "$@"; }
 
 echo "== setup"
@@ -47,7 +48,20 @@ check "update keeps the host and repairs .vibe/" "grep -q '\"host\": \"vibe\"' '
 mkdir -p "$T/hasagents"; echo "mine" > "$T/hasagents/AGENTS.md"
 bash "$ROOT/setup.sh" "$T/hasagents" --host vibe >/dev/null 2>&1
 check "existing AGENTS.md: setup refused" "[[ \$? == 1 && \$(cat '$T/hasagents/AGENTS.md') == mine && ! -e '$T/hasagents/CLAUDE.md' ]]"
-bash "$ROOT/setup.sh" "$T/badhost" --host copilot >/dev/null 2>&1; check "unknown host refused" "[[ \$? == 2 ]]"
+bash "$ROOT/setup.sh" "$T/badhost" --host emacs >/dev/null 2>&1; check "unknown host refused" "[[ \$? == 2 ]]"
+
+echo "== GitHub Copilot"
+P="$T/oncopilot"
+bash "$ROOT/setup.sh" "$P" --company Acme --host copilot >/dev/null 2>&1; rc=$?
+check "setup --host copilot exits 0" "[[ $rc == 0 ]]"
+check "host recorded" "grep -q '\"host\": \"copilot\"' '$P/.claude/juvant-os.json'"
+check "Claude Code-only skills off" "grep -q 'start-collaborator' '$P/.github/copilot/settings.json'"
+check "the guard knows the company" "grep -qF '$P' '$COPILOT_HOME/hooks/juvant-os.json'"
+check "same settings as Claude Code, no AGENTS.md" "cmp -s '$ROOT/framework/templates/settings.json' '$P/.claude/settings.json' && [[ ! -e '$P/AGENTS.md' ]]"
+check "a Claude Code company gets nothing of Copilot" "[[ ! -e '$C/.github' ]]"
+rm "$COPILOT_HOME/hooks/juvant-os.json"
+JUVANT_OS_SETUP=1 bash "$P/.claude/skills/update/update.sh" --from "$ROOT/framework" --target "$P" >/dev/null 2>&1
+check "update keeps the host and repairs the guard" "grep -q '\"host\": \"copilot\"' '$P/.claude/juvant-os.json' && grep -qF '$P' '$COPILOT_HOME/hooks/juvant-os.json'"
 
 echo "== country packs"
 K="$T/withit"; bash "$ROOT/setup.sh" "$K" --country it >/dev/null 2>&1

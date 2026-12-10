@@ -7,12 +7,13 @@
 #   bash setup.sh <company-dir> [--company NAME] [--ceo NAME] [--cos NAME]
 #                 [--language LANG] [--legal NAME] [--finance NAME] [--ethics NAME]
 #                 [--country CODE]   e.g. it: installs framework/countries/it/ if it exists
-#                 [--host PROGRAM]   claude-code (default) or vibe (Mistral Vibe)
+#                 [--host PROGRAM]   claude-code (default), vibe (Mistral Vibe) or copilot (GitHub Copilot CLI)
 #
 # Copies the templates (CLAUDE.md, manifesto.md, roles/, .claude/settings.json,
 # .gitignore) once, installs the framework into .claude/ through the update
 # script, and creates memory/ and state/. On Mistral Vibe it also writes .vibe/,
-# AGENTS.md (a link to CLAUDE.md) and the guard in ~/.vibe/hooks.toml. Placeholders it isn't given stay as
+# AGENTS.md (a link to CLAUDE.md) and the guard in ~/.vibe/hooks.toml; on GitHub Copilot,
+# .github/copilot/settings.json and the guard in ~/.copilot/hooks/. Placeholders it isn't given stay as
 # {{…}}: the Chief of Staff fills them with the CEO in the first session.
 # Refuses on a juvant-os v1 instance, on an existing v2 install, and on any
 # template file that already exists. Nothing is committed.
@@ -96,7 +97,7 @@ while [[ $# -gt 0 ]]; do
   shift 2
 done
 
-[[ "$HOST" == claude-code || "$HOST" == vibe ]] || { echo "setup: unknown host '$HOST' (claude-code or vibe)" >&2; exit 2; }
+[[ "$HOST" == claude-code || "$HOST" == vibe || "$HOST" == copilot ]] || { echo "setup: unknown host '$HOST' (claude-code, vibe or copilot)" >&2; exit 2; }
 [[ -z "$COUNTRY" || "$COUNTRY" =~ ^[a-z]{2}(-[a-z]+)?$ ]] || { echo "setup: bad country code '$COUNTRY' (use a lowercase ISO code such as it, fr, de)" >&2; exit 2; }
 mkdir -p "$TARGET"; TARGET="$(cd "$TARGET" && pwd)"
 [[ -d "$TARGET/.juvant" ]] && { echo "setup: $TARGET is a juvant-os v1 instance (.juvant/ exists). Migrate it instead." >&2; exit 1; }
@@ -157,6 +158,9 @@ echo "setup: juvant-os v2 installed in $TARGET ($(sed -n 's/.*"version": "\(.*\)
 if [[ "$HOST" == vibe ]]; then
   echo "setup: Mistral Vibe: .vibe/ and AGENTS.md written, and the hard limits guard for this company in ${VIBE_HOME:-~/.vibe}/hooks.toml."
   echo "setup: next: cd $TARGET && git init (if new), then start the Chief of Staff: vibe. Trust the folder when Vibe asks: without that it reads neither the instructions nor the skills. Nothing is committed yet."
+elif [[ "$HOST" == copilot ]]; then
+  echo "setup: GitHub Copilot: .github/copilot/settings.json written, and the hard limits guard for this company in ${COPILOT_HOME:-~/.copilot}/hooks/juvant-os.json."
+  echo "setup: next: cd $TARGET && git init (if new), then start the Chief of Staff: copilot. Trust the folder when Copilot asks: without that it reads neither the instructions nor the skills. Nothing is committed yet."
 else
   echo "setup: next: cd $TARGET && git init (if new), then start the Chief of Staff with a fixed name so collaborator sessions can reach it: claude --name cos --remote-control. Nothing is committed yet."
 fi

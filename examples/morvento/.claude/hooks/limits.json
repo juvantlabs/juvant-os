@@ -111,6 +111,11 @@
         "id": "delete-move",
         "pattern": "(^|_)(delete|remove|trash|purge|move|rename)(_|$)",
         "why": "deletes, moves or renames documents or mail: the CEO confirms (hard limit 4)"
+      },
+      {
+        "id": "code-host-write",
+        "pattern": "(^|_)(merge|push|fork)(_|$)|create_(pull_request|issue|repository|branch|gist|release|or_update_file|tag)|update_(pull_request|issue|gist|release)|add_(issue_|pull_request_)?(review_)?comment|push_files|request_copilot_review|assign_copilot",
+        "why": "changes a repository, an issue or a pull request on a code host (GitHub's MCP tools): what others read or run. The CEO confirms, as for the same action through gh (hard limits 1 and 4)"
       }
     ]
   },

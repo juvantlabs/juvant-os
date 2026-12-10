@@ -121,7 +121,7 @@ def log_decision(decision, reason):
 # judge() is the engine: it takes a call in Claude Code's vocabulary (tool_name, tool_input, session, cwd) and
 # allows it by returning, or decides by raising a Verdict. It reads no stdin, writes no stdout, never exits.
 # A host adapter turns the host's event into such a call and the Verdict into the host's answer: one section
-# each below judge(), Claude Code's and Mistral Vibe's.
+# each below judge(): Claude Code's, Mistral Vibe's and GitHub Copilot's.
 class Verdict(BaseException):
     """A deny or an ask. A BaseException, like SystemExit: no `except Exception` in a check can swallow it."""
     def __init__(self, decision, reason):
@@ -138,7 +138,7 @@ def ask(reason):
     raise Verdict("ask", reason)
 
 
-HOST = "claude-code"  # the program whose event is being checked: cmd_vibe_limits() sets "vibe"
+HOST = "claude-code"  # the program whose event is being checked: "vibe" or "copilot" when theirs
 
 
 def limits_verdict(verdict):
@@ -151,6 +151,8 @@ def limits_verdict(verdict):
         log_decision(verdict.decision, verdict.reason)
         vibe_reply(verdict)
     log_decision(verdict.decision, verdict.reason)
+    if HOST == "copilot":
+        copilot_reply(verdict)
     claude_code_reply(verdict)
 
 
@@ -670,9 +672,48 @@ OPENERS = {"time", "!", "if", "then", "else", "elif", "while", "until", "do", "{
 NOT_THE_FOLDER = re.compile(r"(?:(?<![\w$/{}~.\\'\"-])|(?<=https://))[A-Za-z]\w*\.claude(_\w+|\.(com|ai)(?![\w.-]))(?!\w)")
 
 
-def names_claude(text):
+# The folders the hard limits protect like .claude/: where each program reads its hooks and settings. A word naming
+# one of these sends the command through the protection check, and the folder it resolves to decides
+# (in_protected_dir). Of .github, only hooks/, copilot/ and the folder itself: .github/workflows isn't named.
+# SETTING_DIR, which any .github matches, sends a command to a closer look; SETTING_DIR_SURE, for the text-only
+# decisions (a heredoc a program runs, a path that can't be resolved), names only .github/hooks, .github/copilot,
+# the folder itself, or a path that climbs back into it (.github/workflows/../hooks).
+GITHUB_SETTINGS = r"\.github(?:/+(?:hooks|copilot)(?![\w.-])|/*(?![\w./-])|/[^\s'\"]*?/\.\.?(?=/|$|[\s'\"]))"
+SETTING_DIR = re.compile(r"\.claude|\.vibe|\.copilot|\.github", re.I)
+SETTING_DIR_SURE = re.compile(r"\.claude|\.vibe|\.copilot|" + GITHUB_SETTINGS, re.I)
+SETTING_PATH = re.compile(r"~?[\w./@+-]*(?:\.claude|\.vibe|\.copilot|\.github)(?:/[\w./@+-]*)?", re.I)
+
+
+def lower_setting_dirs(text):
+    """One spelling for the folder names: many disks don't tell .Claude from .claude."""
+    return SETTING_DIR.sub(lambda m: m.group(0).lower(), text)
+
+
+def moved_homes(text):
+    """A program's user settings folder moved by VIBE_HOME or COPILOT_HOME to a name SETTING_DIR doesn't catch."""
+    low = text.casefold()
+    user = os.path.expanduser("~")
+    for var in ("VIBE_HOME", "COPILOT_HOME"):
+        home = os.environ.get(var)
+        if home and not SETTING_DIR.search(home):
+            spellings = {os.path.expanduser(home).rstrip(os.sep), os.path.realpath(os.path.expanduser(home))}
+            for h in list(spellings):
+                if h.startswith(user + os.sep):
+                    rel = h[len(user) + 1:]
+                    spellings |= {"~/" + rel, "$HOME/" + rel, "${HOME}/" + rel}
+                    if os.path.basename(h).startswith("."):
+                        spellings.add(os.path.basename(h))  # cd ~ && echo x > .moved/hooks.toml
+            if any(h and h.casefold() in low for h in spellings):
+                return True
+    return False
+
+
+def names_claude(text, sure=True):
+    """True if this text names a protected folder (SETTING_DIR_SURE), or a moved user settings folder. With
+    sure=False any .github counts: enough to look closer, where paths are resolved, not to assume the worst."""
     text = NOT_THE_FOLDER.sub(" ", text)
-    return ".claude" in re.sub(r"""\$(?=['"])|[\\\n'"]""", "", text).lower()
+    text = re.sub(r"""\$(?=['"])|[\\\n'"]""", "", text)
+    return bool((SETTING_DIR_SURE if sure else SETTING_DIR).search(text)) or moved_homes(text)
 
 
 class ShellScan:
@@ -1116,9 +1157,10 @@ def judge(ev):
                 "(actions, where, how many, until when, which agents). Confirming activates it for this session only; "
                 "declining leaves nothing active.")
 
-    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit") and in_claude_dir(
-            str(inp.get("file_path") or inp.get("notebook_path") or "")):
-        ask("juvant-os hard limit (protect-claude-dir): this changes .claude/, where the hard limits, agents and "
+    target = str(inp.get("file_path") or inp.get("notebook_path") or "")
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit") and (in_protected_dir(target) or in_user_settings(target, claude_home=False)):
+        ask("juvant-os hard limit (protect-claude-dir): this changes .claude/ or a program's settings (.vibe/, "
+            ".github/hooks/, .github/copilot/, ~/.vibe, ~/.copilot), where the hard limits, agents and "
             "settings live. The CEO confirms; framework files change through the update skill.")
 
     if tool.startswith("mcp__"):
@@ -1177,7 +1219,8 @@ def judge(ev):
             ask(f"juvant-os hard limit 1 (outbound): {why}. The public juvant-os repository is read by everyone: "
                 "the CEO checks the diff and the text first (bugfix skill).")
         if bash_writes_claude_dir(command, str(ev.get("cwd") or ROOT)):
-            ask("juvant-os hard limit (protect-claude-dir): this command may change .claude/, where the hard limits, "
+            ask("juvant-os hard limit (protect-claude-dir): this command may change .claude/ or a program's settings "
+                "(.vibe/, .github/hooks/, .github/copilot/, ~/.claude, ~/.vibe, ~/.copilot), where the hard limits, "
                 "agents and settings live. The CEO confirms; framework files change through the update skill.")
         if cfg["bash"].get("rm_outside_repo") == "ask" and rm_outside_repo(cfg, command):
             ask("juvant-os hard limit (rm-outside-repo): recursive delete outside the company repo (hard limit 4).")
@@ -1255,7 +1298,7 @@ ACTION_KEYS = FOREIGN_KEYS | {"command", "file_path", "path", "notebook_path", "
 BUILTIN_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 UNSUPPORTED = ("juvant-os hard limits: this call doesn't come from Claude Code in a form the limits can check ({}), so "
                "it is blocked. This hook is Claude Code's: a company on Mistral Vibe runs `vibe-limits`, set up with "
-               "`setup.sh --host vibe`.")
+               "`setup.sh --host vibe`; on GitHub Copilot the hook reads Copilot's calls when COPILOT_CLI=1 is set.")
 
 
 def payload_problem(ev, raw_ok):
@@ -1314,6 +1357,24 @@ def claude_code_call(raw):
 
 
 def cmd_limits():
+    global HOST
+    if on_copilot():
+        HOST = "copilot"
+        found = []
+        for call in copilot_calls(sys.stdin.read()):  # every file of a patch: an ask on one mustn't hide a deny on another
+            try:
+                judge(call)
+            except Verdict as v:
+                if v.decision == "deny":
+                    raise
+                found.append(v)
+        if found:
+            raise found[0]
+        if COPILOT_ARGS:
+            if hasattr(signal, "setitimer"):
+                signal.setitimer(signal.ITIMER_REAL, 0)  # a timeout after this line would add a second answer
+            emit({"modifiedArgs": COPILOT_ARGS})
+        return
     judge(claude_code_call(sys.stdin.read()))
 
 
@@ -1437,6 +1498,218 @@ def cmd_vibe_session_start():
     emit(out)
 
 
+# ── GitHub Copilot's adapter: its PreToolUse event in, its hook answer out ──
+# Copilot CLI (tested with 1.0.124) runs the hooks of .claude/settings.json, and sets COPILOT_CLI=1 for them. Its
+# PreToolUse event uses Claude Code's event and tool names but keeps its own arguments: path, file_text, old_str and
+# new_str, a patch for apply_patch, and MCP tools named <server>-<tool>. A deny is exit 2; an ask asks the user (in
+# -p and autopilot Copilot blocks it). A hook that times out, or prints what Copilot can't read, lets the call
+# through: the timer in main answers first, and nothing else goes to stdout.
+COPILOT_ENV = "COPILOT_CLI"
+# Copilot's tools the limits don't check: they read its own state, talk to its agents, or run nothing local.
+COPILOT_UNCHECKED = {"Agent", "Task", "AskUserQuestion", "TodoWrite", "WebFetch", "WebSearch", "read_bash",
+                     "stop_bash", "list_bash", "read_agent", "list_agents", "write_agent", "report_intent",
+                     "fetch_copilot_cli_documentation", "search_code_subagent", "sql", "session_store_sql",
+                     "run_dynamic_workflow", "dynamic_workflows_manage", "think"}
+COPILOT_BUILTIN_MCP = ("github-mcp-server", "computer-use")
+# Arguments that don't change what a call does to a file or a command: the rest must be known, or it is blocked.
+COPILOT_INERT = {
+    "Bash": {"description", "shellId", "mode", "initial_wait", "detach", "async", "timeout", "sessionId"},
+    "Read": {"view_range", "forceReadLargeFiles"},
+    "Write": set(),
+    "Grep": {"output_mode", "glob", "type", "-i", "-A", "-B", "-C", "-n", "head_limit", "multiline"},
+    "Glob": set(),
+}
+# Copilot's shell keeps its folder from one call to the next, but its event names the session folder: a command is
+# sent back starting from the folder it was checked in (modifiedArgs), so `cd .claude` can't carry over.
+COPILOT_ARGS = None
+PATCH_FILE = re.compile(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$")
+PATCH_MOVE = re.compile(r"^\*\*\* Move to: (.+?)\s*$")
+
+
+def copilot_problem(what):
+    deny(f"juvant-os hard limits: this GitHub Copilot call can't be checked ({what}), so it is blocked.")
+
+
+def copilot_patch(patch, cwd):
+    """apply_patch's text -> one Write per file it adds, changes, moves or deletes: the text it adds is the content
+    the checks scan. Anything the patch format doesn't say is a problem: the patch may do more than it reads."""
+    lines = patch.split("\n")
+    if not lines or lines[0].strip() != "*** Begin Patch":
+        copilot_problem("a patch that doesn't start with *** Begin Patch")
+    calls, current, ended = [], None, False
+    for line in lines[1:]:
+        if ended:
+            if line.strip():
+                copilot_problem("text after *** End Patch")
+            continue
+        if line.strip() == "*** End Patch":
+            ended = True
+            continue
+        line = line[:-1] if line.endswith("\r") else line
+        m, moved = PATCH_FILE.match(line), PATCH_MOVE.match(line)
+        if m:
+            current = {"file_path": os.path.join(cwd, os.path.expanduser(m.group(2).strip())), "added": [],
+                       "kind": m.group(1)}
+            calls.append(current)
+        elif moved and current and current["kind"] == "Update":
+            calls.append({"file_path": os.path.join(cwd, os.path.expanduser(moved.group(1).strip())),
+                          "added": current["added"], "kind": "Move"})
+        elif line.strip().startswith("***") and line.strip() != "*** End of File":
+            copilot_problem("a patch line that looks like a header but isn't one where it is")  # a header after a space
+        elif current is None:
+            copilot_problem("a patch line before any file")
+        elif line.startswith("+") and current["kind"] != "Delete":
+            current["added"].append(line[1:])
+        elif current["kind"] == "Update" and (line.startswith(("-", " ", "@@")) or line == "" or line == "*** End of File"):
+            pass
+        elif not (current["kind"] == "Add" and line == ""):
+            copilot_problem("a patch line the limits can't read")
+    if not ended or not calls:
+        copilot_problem("a patch without *** End Patch or without a file")
+    return [("Write", {"file_path": c["file_path"], "content": "\n".join(c["added"])}) for c in calls]
+
+
+def copilot_edit(inp, cwd):
+    """Copilot's Edit (edit, str_replace_editor, apply_patch) -> the calls the checks read."""
+    if isinstance(inp, str):
+        return copilot_patch(inp, cwd)
+    if set(inp) == {"patch"} and isinstance(inp["patch"], str):
+        return copilot_patch(inp["patch"], cwd)
+    command = inp.get("command", "str_replace")
+    known = {"command", "path", "old_str", "new_str", "file_text", "insert_line", "view_range"}
+    extra = sorted(set(inp) - known)
+    path = inp.get("path")
+    if extra or not isinstance(path, str) or not path or not isinstance(command, str):
+        copilot_problem(f"Edit with `{extra[0]}`" if extra else "Edit without `path`")
+    path = os.path.join(cwd, os.path.expanduser(path))
+    texts = [inp.get(k) for k in ("old_str", "new_str", "file_text") if k in inp]
+    if any(not isinstance(x, str) for x in texts):
+        copilot_problem("Edit with a text that isn't one")
+    if command == "view":
+        return [("Read", {"file_path": path})]
+    if command == "create":
+        return [("Write", {"file_path": path, "content": inp.get("file_text", "")})]
+    if command in ("str_replace", "insert"):
+        return [("Edit", {"file_path": path, "old_string": inp.get("old_str", ""), "new_string": inp.get("new_str", "")})]
+    copilot_problem(f"Edit's command {one_line(command, 30)!r}")
+
+
+def copilot_mcp_servers():
+    """The MCP servers Copilot can call here, as it names them in a tool's name."""
+    names = set(COPILOT_BUILTIN_MCP)
+    home = os.path.expanduser(os.environ.get("COPILOT_HOME") or "~/.copilot")
+    for path in (os.path.join(home, "mcp-config.json"), os.path.join(ROOT, ".mcp.json"),
+                 os.path.join(ROOT, ".github", "mcp.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                servers = (json.load(f) or {}).get("mcpServers") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(servers, dict):
+            names |= {re.sub(r"[^A-Za-z0-9_-]", "-", str(k)) for k in servers}
+    return names
+
+
+def copilot_mcp_name(tool):
+    """`<server>-<tool>` -> its mcp__ name for the MCP rules, or "" if no server of this company has the prefix.
+    A server's name may hold a "-" itself: the longest one that fits wins."""
+    for server in sorted(copilot_mcp_servers(), key=len, reverse=True):
+        if tool.startswith(server + "-") and len(tool) > len(server) + 1:
+            return f"mcp__{server}__{re.sub(r'_{2,}', '_', tool[len(server) + 1:])}"
+    return ""
+
+
+def copilot_calls(raw):
+    """Copilot's PreToolUse event (the raw stdin) -> the calls judge() checks, one or more. Denies what it can't read."""
+    global LAST_EVENT
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        ev = None
+    ev = ev if isinstance(ev, dict) else {}
+    LAST_EVENT = ev  # the log names the tool as Copilot called it
+    tool, inp, cwd = ev.get("tool_name"), ev.get("tool_input", {}), ev.get("cwd")
+    if ev.get("hook_event_name") != "PreToolUse":
+        copilot_problem("not a PreToolUse event")
+    if not isinstance(tool, str) or not tool:
+        copilot_problem("no tool name")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        copilot_problem("no session folder")
+    call = {k: ev[k] for k in ("session_id", "agent_type", "agent_id") if isinstance(ev.get(k), str)}
+    call["cwd"] = cwd
+
+    def one(name, args):
+        return dict(call, tool_name=name, tool_input=args)
+    if tool in COPILOT_UNCHECKED:
+        return [one(tool, inp if isinstance(inp, dict) else {})]
+    if tool == "Edit":
+        if not isinstance(inp, (str, dict)):
+            copilot_problem("Edit's arguments aren't a patch or an object")
+        return [one(n, a) for n, a in copilot_edit(inp, cwd)]
+    if not isinstance(inp, dict):
+        copilot_problem(f"{one_line(tool, 40)}'s arguments aren't an object")
+    if tool == "skill":
+        if set(inp) != {"skill"} or not isinstance(inp["skill"], str):
+            copilot_problem("skill without just `skill`")
+        return [one("Skill", {"skill": inp["skill"]})]
+    if tool == "write_bash":  # typed into a running shell, a piece at a time: the limits can't see the whole command
+        deny("juvant-os hard limits: typing into a running shell (write_bash) can't be checked, so it is blocked. "
+             "Run each command with the shell tool instead.")
+    if tool == "Bash":
+        global COPILOT_ARGS
+        extra = sorted(set(inp) - {"command"} - COPILOT_INERT["Bash"])
+        if extra or not isinstance(inp.get("command"), str):
+            copilot_problem(f"Bash with `{extra[0]}`" if extra else "Bash without `command`")
+        COPILOT_ARGS = dict(inp, command=f"cd -- {shlex.quote(cwd)} && {{ {inp['command']}\n}}")
+        return [one("Bash", {"command": inp["command"]})]
+    if tool in ("Read", "Write", "Grep", "Glob"):
+        key = "paths" if tool in ("Grep", "Glob") else "path"
+        want = {"Read": {"path"}, "Write": {"path", "file_text"}, "Grep": {"pattern"}, "Glob": {"pattern"}}[tool]
+        extra = sorted(set(inp) - want - {key} - COPILOT_INERT[tool])
+        missing = sorted(k for k in want if not isinstance(inp.get(k), str))
+        if extra or missing:
+            copilot_problem(f"{tool} with `{extra[0]}`" if extra else f"{tool} without `{missing[0]}`")
+        paths = inp.get(key, cwd)
+        paths = [paths] if isinstance(paths, str) else paths
+        if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
+            copilot_problem(f"{tool} with a path that isn't one")
+        out = []
+        for p in paths:
+            full = os.path.join(cwd, os.path.expanduser(p))
+            if tool == "Read":
+                out.append(one("Read", {"file_path": full}))
+            elif tool == "Write":
+                out.append(one("Write", {"file_path": full, "content": inp["file_text"]}))
+            else:
+                out.append(one(tool, {"pattern": inp["pattern"], "path": full}))
+        return out
+    if len(tool) >= 64:
+        copilot_problem("a tool name Copilot cut to 64 characters")
+    mcp = copilot_mcp_name(tool)
+    if mcp:
+        return [one(mcp, inp)]
+    deny(f"juvant-os hard limits: the limits don't know GitHub Copilot's tool {one_line(tool, 60)!r}, so it is "
+         "blocked. Use the shell or the file tools; if it's an MCP server's, list the server in .mcp.json or "
+         "~/.copilot/mcp-config.json; if the tool is needed, tell the CEO.")
+
+
+def copilot_reply(verdict):
+    """A Verdict in Copilot's preToolUse answer. Exits."""
+    out = {"permissionDecision": verdict.decision, "permissionDecisionReason": verdict.reason}
+    if verdict.decision == "ask" and COPILOT_ARGS:
+        out["modifiedArgs"] = COPILOT_ARGS  # confirmed, it runs where it was checked
+    emit(out)
+    if verdict.decision == "deny":
+        sys.stderr.write(verdict.reason + "\n")
+        sys.exit(2)
+    sys.exit(0)
+
+
+def on_copilot():
+    """True when GitHub Copilot runs this hook: the same .claude/settings.json serves both programs."""
+    return os.environ.get(COPILOT_ENV) == "1"
+
+
 # ── .claude/ protection (the hard limits must not edit themselves) ───────────
 READ_ONLY_VERBS = {"cat", "less", "more", "head", "tail", "ls", "grep", "egrep", "fgrep", "rg", "wc", "diff", "cmp",
                    "file", "stat", "sha256sum", "shasum", "md5", "md5sum", "cut", "tr", "uniq", "nl", "column", "tree",
@@ -1530,21 +1803,38 @@ SANCTIONED = re.compile(r"^(bash|sh)\s+(\./)?\.claude/skills/update/update\.sh(\
 FRAMEWORK_MARKERS = ("juvant-os.json", "juvant-os-project.json")
 
 
-def in_claude_dir(path):
-    """True for this repo's .claude/, and for the .claude/ of any repo juvant-os is
-    installed in (a project repo next door): its hooks and sharing record too."""
+# Where each program reads a company's hooks and settings, relative to the company folder.
+SETTING_DIRS = (".claude", ".vibe", os.path.join(".github", "hooks"), os.path.join(".github", "copilot"))
+
+
+def is_company(folder):
+    return any(os.path.exists(os.path.join(folder, ".claude", m)) for m in FRAMEWORK_MARKERS)
+
+
+def in_protected_dir(path):
+    """True in this repo's .claude/, and in the .claude/ of any repo juvant-os is installed in (a project repo next
+    door): its hooks and sharing record too. The same for the other programs' settings in such a repo: .vibe/,
+    .github/hooks/, .github/copilot/. A program that reads its hooks there would run what an agent wrote."""
     if not path:
         return False
     # Upper and lower case are the same folder on many disks: on the others, this only asks more.
     full = os.path.realpath(path if os.path.isabs(path) else os.path.join(ROOT, path))
-    base = os.path.realpath(os.path.join(ROOT, ".claude")).casefold()
-    if (full.casefold() + os.sep).startswith(base + os.sep):
-        return True
+    for rel in SETTING_DIRS:
+        base = os.path.realpath(os.path.join(ROOT, rel)).casefold()
+        if (full.casefold() + os.sep).startswith(base + os.sep):
+            return True
+    if full.casefold() == os.path.realpath(os.path.join(ROOT, ".github")).casefold():
+        return True  # copying, moving or linking a folder there can make hooks/; removing it removes them
     d = os.path.dirname(full)
     while d and d != os.path.dirname(d):
-        if os.path.basename(d).casefold() == ".claude":
-            return any(os.path.exists(os.path.join(d, m)) for m in FRAMEWORK_MARKERS)
-        d = os.path.dirname(d)
+        name, parent = os.path.basename(d).casefold(), os.path.dirname(d)
+        if name == ".claude":
+            return is_company(parent)
+        if name == ".vibe" and is_company(parent):
+            return True
+        if name in ("hooks", "copilot") and os.path.basename(parent).casefold() == ".github" and is_company(os.path.dirname(parent)):
+            return True
+        d = parent
     return False
 
 
@@ -1552,6 +1842,42 @@ def in_claude_dir(path):
 # like): agents download and process files there. The rest of ~/.claude, user
 # settings included, stays protected.
 CLAUDE_HOME_SCRATCH = ("jobs", "shell-snapshots", "todos", "tmp", "paste-cache", "file-history", "statsig")
+
+
+def user_setting_homes():
+    """[(folder, is_scratch)]: each program's user settings folder, and its working areas, which aren't settings."""
+    return [(os.path.realpath(os.path.expanduser("~/.claude")).casefold(), is_claude_home_scratch),
+            (os.path.realpath(os.path.expanduser(os.environ.get("VIBE_HOME") or "~/.vibe")).casefold(), is_vibe_home_scratch),
+            (os.path.realpath(os.path.expanduser(os.environ.get("COPILOT_HOME") or "~/.copilot")).casefold(),
+             is_copilot_home_scratch)]
+
+
+def in_user_settings(path, claude_home=True):
+    """True in a program's user settings (~/.claude, ~/.vibe, ~/.copilot), outside its working areas. The file
+    tools pass claude_home=False: Claude Code keeps its memory in ~/.claude and asks before changing its settings."""
+    if not path:
+        return False
+    full = os.path.realpath(os.path.expanduser(path) if os.path.isabs(os.path.expanduser(path))
+                            else os.path.join(ROOT, path)).casefold()
+    for home, scratch in user_setting_homes()[0 if claude_home else 1:]:
+        if full == home or full.startswith(home + os.sep):
+            return not scratch(os.path.relpath(full, home))
+    return False
+
+
+def is_vibe_home_scratch(rel):
+    """Vibe's working areas under ~/.vibe: logs, history, locks and caches. Its config and hooks aren't."""
+    first = rel.split(os.sep)[0]
+    return first in ("logs", "vibehistory", "locks", "active", "plugin-data", "subscriptions") or \
+        first.endswith(("_cache.json", ".lock"))
+
+
+def is_copilot_home_scratch(rel):
+    """Copilot's working areas under ~/.copilot: sessions (a plan is written there), logs, caches, locks."""
+    first = rel.split(os.sep)[0]
+    return first in ("session-state", "history-session-state", "logs", "ide", "cache", "sidebar-sessions-state",
+                     "plugin-data", "command-history-state.json", "open-sessions-state.json",
+                     "vscode.session.metadata.cache.json") or first.startswith("session-store.db") or first.endswith(".lock")
 
 
 def is_claude_home_scratch(rel):
@@ -1566,42 +1892,38 @@ def is_claude_home_scratch(rel):
 def protected_claude_path(word, here):
     """True if this word names a path in a .claude that the hard limits protect: this
     repo's, one where juvant-os is installed, or the user's ~/.claude (not its scratch areas)."""
-    here = here and re.sub(r"\.claude", ".claude", here, flags=re.I)
-    word = re.sub(r"\.claude", ".claude", word, flags=re.I)
+    here = here and lower_setting_dirs(here)
+    word = lower_setting_dirs(word)
     # As written; with escapes read as separators (printf 'a\n.claude/x'); as another shell would read it, without quotes.
     spaced = re.sub(r"\\(?:[abefnrtv]|0?[0-7]{2,3}|x[0-9A-Fa-f]{1,2}|[uU][0-9A-Fa-f]{4,8})", " ", word)
     spellings = []
     for w in (word, spaced):
-        spellings += [w, re.sub(r"\.claude", ".claude", re.sub(r"""[\\\n'"]""", "", w), flags=re.I)]
+        spellings += [w, lower_setting_dirs(re.sub(r"""[\\\n'"]""", "", w))]
     return any(protected_spelling(w, here) for w in dict.fromkeys(spellings))
 
 
 def protected_spelling(word, here):
     w = word
-    if w.startswith("-") and ".claude" in w and any(
-            w[k] != "-" and protected_spelling(w[k:], here) for k in range(1, min(w.index(".claude"), 40) + 1)):
+    found = SETTING_DIR.search(w) or (moved_homes(w) and re.search(r"/", w))
+    if w.startswith("-") and found and any(
+            w[k] != "-" and protected_spelling(w[k:], here) for k in range(1, min(found.start(), 40) + 1)):
         return True  # -o.claude/x
-    if ".claude" not in w:
-        # A relative path counts only when the command is already inside a .claude folder.
-        if not here or ".claude" not in here or os.path.isabs(os.path.expanduser(w)) or not w.strip():
+    if not found:
+        # A relative path counts only when the command is already inside a .claude folder (or another program's).
+        if not here or not SETTING_DIR.search(here) or os.path.isabs(os.path.expanduser(w)) or not w.strip():
             return False
     if "=" in w and not w.startswith(("/", ".", "~")):
         if protected_spelling(w.rsplit("=", 1)[1], here) or protected_spelling(w.split("=", 1)[1].replace("=", " "), here):  # --out=.claude/x
             return True
     w = re.sub(r"^\d*>>?\|?", "", w)  # 2>.claude/x
     if not w or "$" in w or "`" in w:
-        return ".claude" in w  # can't resolve it: assume the worst
+        return bool(SETTING_DIR_SURE.search(w)) or moved_homes(w)  # can't resolve it: assume the worst
     # The path may sit inside a bigger word: python3 -c 'open(".claude/x", "w")'.
-    candidates = re.findall(r"~?[\w./@+-]*\.claude(?:/[\w./@+-]*)?", w) or [w]
-    home = os.path.realpath(os.path.expanduser("~/.claude")).casefold()
+    candidates = SETTING_PATH.findall(w) or [w]
     for c in candidates:
         c = os.path.expanduser(c)
         full = os.path.realpath(c if os.path.isabs(c) else os.path.join(here or ROOT, c))
-        if in_claude_dir(full):
-            return True
-        full = full.casefold()
-        if (full == home or full.startswith(home + os.sep)) and \
-                not is_claude_home_scratch(os.path.relpath(full, home)):
+        if in_protected_dir(full) or in_user_settings(full):
             return True
     return False
 
@@ -1609,7 +1931,7 @@ def protected_spelling(word, here):
 def bash_writes_claude_dir(command, cwd=None):
     """True if a Bash command may write under a protected .claude/ outside the sanctioned
     update script. Follows `cd`: a relative write after moving into .claude/ counts."""
-    if not names_claude(command) and ".claude" not in (cwd or "").lower():
+    if not names_claude(command, sure=False) and not SETTING_DIR.search(cwd or ""):
         return False
     scan = shell_scan(command)
     if scan is None or scan.unsure:
@@ -1669,7 +1991,7 @@ def sequence_writes_claude_dir(segments, cwd, others_name=False):
         if verb in ("cd", "pushd", "popd"):
             target = next((w for w in core[1:] if w == "-" or not w.startswith("-")), "~" if verb == "cd" else "-")
             if "$" in target or "`" in target:
-                if ".claude" in target.lower():
+                if SETTING_DIR_SURE.search(target) or moved_homes(target):
                     return True  # moving somewhere we can't resolve, towards a .claude
                 moved = [None] + [h for h in heres if h]
             elif target == "-" or target.startswith("+"):
@@ -1688,7 +2010,7 @@ def sequence_writes_claude_dir(segments, cwd, others_name=False):
             else:  # it may fail, be skipped, or happen in another process
                 heres = moved + kept
             continue
-        if verb.lower() in ("sed", "gsed") and not is_read_only(core) and any(re.search(r"[wW][\w./~-]*\.claude", w, re.I) for w in core):
+        if verb.lower() in ("sed", "gsed") and not is_read_only(core) and any(re.search(r"[wW][\w./~-]*(?:\.claude|\.vibe|\.copilot|" + GITHUB_SETTINGS + ")", w, re.I) for w in core):
             return True  # w.claude/x: a sed write, without a space
         inside = any(h and protected_claude_path(os.path.join(h, "."), "/") for h in heres)
 
@@ -3250,6 +3572,9 @@ def cmd_subagent_start():
     text = "\n\n".join(parts)
     if len(text) > CONTEXT_CAP:
         text = text[:CONTEXT_CAP] + "\n\n[truncated: read manifesto.md and your role card in full]"
+    if on_copilot():
+        emit({"additionalContext": text})
+        return
     emit({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}})
 
 
@@ -3447,6 +3772,10 @@ def github_sharing_note():
 
 def cmd_session_start():
     ev = read_event()
+    if on_copilot():  # Copilot reads additionalContext only, and shows the CEO nothing: the warning goes to the model
+        lines, message = session_start_context(ev, str(ev.get("agent_type", "")), copilot_registration_warning())
+        emit({"additionalContext": "\n".join(([message] if message else []) + lines)})
+        return
     lines, message = session_start_context(ev, str(ev.get("agent_type", "")), registration_warning())
     out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n".join(lines)}}
     if message:
@@ -3660,7 +3989,8 @@ def nudge_after_limits():
 
 
 # ── hook registration: the company's program, Claude Code's .claude/settings.json ──
-HOSTS = ("claude-code", "vibe")
+HOSTS = ("claude-code", "vibe", "copilot")
+CLAUDE_ONLY_SKILLS = ("dashboard", "long-task", "start-collaborator")  # they need Claude Code or claude.ai
 
 
 def company_host():
@@ -3732,6 +4062,9 @@ def cmd_fix_registration():
     if company_host() == "vibe":
         for path in fix_vibe_registration():
             print(f"fix-registration: wrote {path}")
+    if company_host() == "copilot":
+        for path in fix_copilot_registration():
+            print(f"fix-registration: wrote {path}")
     try:
         settings = load_settings()
     except FileNotFoundError:
@@ -3779,7 +4112,6 @@ def cmd_fix_registration():
 VIBE_HOME = os.path.expanduser(os.environ.get("VIBE_HOME") or "~/.vibe")
 VIBE_BEGIN = "# >>> juvant-os: kept by `update`. Don't edit between these lines."
 VIBE_END = "# <<< juvant-os"
-VIBE_OFF_SKILLS = ("dashboard", "long-task", "start-collaborator")  # they need Claude Code or claude.ai
 VIBE_AGENT_HEAD = "# Made by juvant-os from .claude/agents/{}.md at every `update`: change that file, not this one.\n"
 # Vibe reads .vibe/ only from the folder the session starts in, so the company is that folder. Started from
 # anywhere else (vibe --add-dir), the hook finds no juvant_hooks.py there, fails, and the strict hook blocks.
@@ -3897,7 +4229,7 @@ def vibe_wanted():
     want = {}
     config = os.path.join(root, ".vibe", "config.toml")
     want[config] = with_block(read_or_empty(config), f'skill_paths = [".claude/skills"]\n'
-                              f"disabled_skills = {json.dumps(list(VIBE_OFF_SKILLS))}\n", top=True)
+                              f"disabled_skills = {json.dumps(list(CLAUDE_ONLY_SKILLS))}\n", top=True)
     hooks = os.path.join(root, ".vibe", "hooks.toml")
     # Last in this file: the limits check the call as the company's own hooks here left it.
     want[hooks] = with_block(read_or_empty(hooks), vibe_hook("juvant-limits", "pre_tool", VIBE_RUN.format("vibe-limits"), True)
@@ -3989,6 +4321,101 @@ def vibe_registration_warning():
             "them even when nothing is new), then commit and start a new session.")
 
 
+# ── hook registration for GitHub Copilot (the guard, Claude Code-only skills off) ─
+# Copilot reads the company's .claude/: CLAUDE.md, agents, skills, and the hooks of .claude/settings.json, which
+# read its calls (COPILOT_CLI=1). It reads them only in a folder the user trusts. A company on Copilot gets, from
+# `update` (fix-registration), and repaired at every update:
+#   .github/copilot/settings.json  the Claude Code-only skills off (disabledSkills); the company's other keys stay
+#   the guard  ~/.copilot/hooks/juvant-os.json, which runs the limits in the companies set up on this machine when
+#              the folder isn't trusted. When it is, both run: any deny blocks, so the stricter answer wins.
+COPILOT_HOME = os.path.expanduser(os.environ.get("COPILOT_HOME") or "~/.copilot")
+COPILOT_GUARD = os.path.join(COPILOT_HOME, "hooks", "juvant-os.json")
+COPILOT_SETTINGS = os.path.join(".github", "copilot", "settings.json")
+
+
+def copilot_guard(companies):
+    """The guard file's content: the limits for these company folders, nothing elsewhere."""
+    cases = " ".join(f"{shlex.quote(c.rstrip('/') + '/')}*) d={shlex.quote(c)} ;;"
+                     for c in sorted(companies, key=len, reverse=True))
+    command = (f'case "$(pwd -P)/" in {cases} *) exit 0 ;; esac; '
+               'COPILOT_CLI=1 CLAUDE_PROJECT_DIR="$d" exec python3 "$d/.claude/hooks/juvant_hooks.py" limits')
+    return json.dumps({"version": 1, "hooks": {"PreToolUse": [
+        {"type": "command", "bash": command, "timeoutSec": 30,
+         "comment": "juvant-os: kept by `update`, don't edit. Companies: " + json.dumps(companies)}]}},
+        indent=2, ensure_ascii=False) + "\n"
+
+
+def copilot_guarded(text):
+    try:
+        comment = json.loads(text)["hooks"]["PreToolUse"][0]["comment"]
+        found = json.loads(comment.split("Companies: ", 1)[1])
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        found = []
+    return [c for c in found if isinstance(c, str) and os.path.isabs(c)
+            and (not os.path.exists(c) or os.path.isfile(os.path.join(c, ".claude", "juvant-os.json")))]
+
+
+def copilot_wanted():
+    """({absolute path: content} of every file juvant-os keeps for a company on Copilot, as it should be now,
+    the problem with the company's settings file or "")."""
+    root = os.path.realpath(ROOT)
+    want, problem = {}, ""
+    settings = os.path.join(root, COPILOT_SETTINGS)
+    text = read_or_empty(settings)
+    try:
+        current = json.loads(text) if text.strip() else {}
+        if not isinstance(current, dict):
+            raise ValueError("not an object")
+    except ValueError as e:
+        current, problem = None, f"{COPILOT_SETTINGS} isn't valid JSON ({e})"
+    if current is not None:
+        off = current.get("disabledSkills")
+        off = off if isinstance(off, list) else []
+        merged = dict(current, disabledSkills=off + [s for s in CLAUDE_ONLY_SKILLS if s not in off])
+        want[settings] = text if merged == current else json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+    companies = sorted(set(copilot_guarded(read_or_empty(COPILOT_GUARD))) | {root})
+    want[COPILOT_GUARD] = copilot_guard(companies)
+    return want, problem
+
+
+def copilot_registration_gaps():
+    want, problem = copilot_wanted()
+    root = os.path.realpath(ROOT) + os.sep
+    gaps = [p[len(root):] if p.startswith(root) else "the guard in " + p
+            for p, content in want.items() if read_or_empty(p) != content]
+    return gaps + ([problem] if problem else [])
+
+
+def fix_copilot_registration():
+    want, problem = copilot_wanted()
+    fixed = []
+    for path, content in want.items():
+        if read_or_empty(path) != content:
+            make_dirs(os.path.dirname(path))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+            fixed.append(path)
+    if problem:
+        sys.stderr.write(f"fix-registration: WARNING: {problem}: left as it is. Fix it, with the CEO, then run update "
+                         "again, so the Claude Code-only skills are turned off.\n")
+    return fixed
+
+
+def copilot_registration_warning():
+    """Claude Code's registration check, plus what juvant-os keeps for a company on Copilot."""
+    try:
+        gaps = copilot_registration_gaps() if company_host() == "copilot" else []
+    except (OSError, ValueError) as e:
+        gaps = [f"unreadable ({type(e).__name__})"]
+    warning = registration_warning()
+    if gaps:
+        warning = (warning + " " if warning else "") + (
+            "WARNING: juvant-os isn't fully set up for GitHub Copilot here (" + ", ".join(gaps) + "): the guard for "
+            "untrusted folders or the skill settings may be missing. Fix: run `bash .claude/skills/update/update.sh`, "
+            "then commit and start a new session.")
+    return warning
+
+
 COMMANDS = {
     "close-authorization": cmd_close_authorization,
     "fix-registration": cmd_fix_registration,
@@ -4016,7 +4443,7 @@ if __name__ == "__main__":
         signal.setitimer(signal.ITIMER_REAL, CHECK_SECONDS)
     try:
         COMMANDS[name]()
-        if name == "limits":
+        if name == "limits" and HOST == "claude-code":
             nudge_after_limits()
     except SystemExit:
         raise
