@@ -7,10 +7,12 @@
 #   bash setup.sh <company-dir> [--company NAME] [--ceo NAME] [--cos NAME]
 #                 [--language LANG] [--legal NAME] [--finance NAME] [--ethics NAME]
 #                 [--country CODE]   e.g. it: installs framework/countries/it/ if it exists
+#                 [--host PROGRAM]   claude-code (default) or vibe (Mistral Vibe)
 #
 # Copies the templates (CLAUDE.md, manifesto.md, roles/, .claude/settings.json,
 # .gitignore) once, installs the framework into .claude/ through the update
-# script, and creates memory/ and state/. Placeholders it isn't given stay as
+# script, and creates memory/ and state/. On Mistral Vibe it also writes .vibe/,
+# AGENTS.md (a link to CLAUDE.md) and the guard in ~/.vibe/hooks.toml. Placeholders it isn't given stay as
 # {{…}}: the Chief of Staff fills them with the CEO in the first session.
 # Refuses on a juvant-os v1 instance, on an existing v2 install, and on any
 # template file that already exists. Nothing is committed.
@@ -76,7 +78,7 @@ except Exception: sys.exit(1)
 sys.exit(0 if not r.get("draft") and r.get("tag_name") == sys.argv[1] else 1)' "$TAG" || refuse "GitHub doesn't confirm that $TAG is a published release (if GitHub didn't answer, try again)"
 fi
 TARGET="$1"; shift
-declare -a SUBS=(); COUNTRY=""
+declare -a SUBS=(); COUNTRY=""; HOST="claude-code"
 while [[ $# -gt 0 ]]; do
   [[ $# -ge 2 ]] || { echo "setup: $1 needs a value" >&2; exit 2; }
   case "$1" in
@@ -88,11 +90,13 @@ while [[ $# -gt 0 ]]; do
     --finance) SUBS+=("FINANCE_NAME=$2") ;;
     --ethics) SUBS+=("ETHICS_NAME=$2") ;;
     --country) COUNTRY="$2" ;;
+    --host) HOST="$2" ;;
     *) echo "setup: unknown option $1" >&2; exit 2 ;;
   esac
   shift 2
 done
 
+[[ "$HOST" == claude-code || "$HOST" == vibe ]] || { echo "setup: unknown host '$HOST' (claude-code or vibe)" >&2; exit 2; }
 [[ -z "$COUNTRY" || "$COUNTRY" =~ ^[a-z]{2}(-[a-z]+)?$ ]] || { echo "setup: bad country code '$COUNTRY' (use a lowercase ISO code such as it, fr, de)" >&2; exit 2; }
 mkdir -p "$TARGET"; TARGET="$(cd "$TARGET" && pwd)"
 [[ -d "$TARGET/.juvant" ]] && { echo "setup: $TARGET is a juvant-os v1 instance (.juvant/ exists). Migrate it instead." >&2; exit 1; }
@@ -107,6 +111,9 @@ pairs=(
   "templates/settings.json:.claude/settings.json"
   "templates/gitignore:.gitignore"
 )
+if [[ "$HOST" == vibe && ( -e "$TARGET/AGENTS.md" || -L "$TARGET/AGENTS.md" ) ]]; then
+  echo "setup: $TARGET/AGENTS.md already exists. Move it away first: on Mistral Vibe it becomes a link to CLAUDE.md." >&2; exit 1
+fi
 for p in "${pairs[@]}"; do
   [[ -e "$TARGET/${p##*:}" ]] && { echo "setup: $TARGET/${p##*:} already exists. Move it away first; setup never overwrites." >&2; exit 1; }
 done
@@ -138,13 +145,18 @@ for d in decisions knowledge journal; do [[ -e "$TARGET/memory/$d/.gitkeep" ]] |
 [[ -e "$TARGET/state/.gitkeep" ]] || : > "$TARGET/state/.gitkeep"
 
 if [[ -n "$COUNTRY" ]]; then
-  JUVANT_OS_SETUP=1 bash "$FW/skills/update/update.sh" --from "$FW" --target "$TARGET" --country "$COUNTRY" | grep -i 'country' || true
+  JUVANT_OS_SETUP=1 JUVANT_OS_HOST="$HOST" bash "$FW/skills/update/update.sh" --from "$FW" --target "$TARGET" --country "$COUNTRY" | grep -i 'country' || true
 else
-  JUVANT_OS_SETUP=1 bash "$FW/skills/update/update.sh" --from "$FW" --target "$TARGET" >/dev/null
+  JUVANT_OS_SETUP=1 JUVANT_OS_HOST="$HOST" bash "$FW/skills/update/update.sh" --from "$FW" --target "$TARGET" >/dev/null
   echo "setup: no country pack chosen. Skills stay country-neutral; add one later with: bash .claude/skills/update/update.sh --country <code>"
 fi
 
 left=$(grep -ho '{{[A-Z_]*}}' "$TARGET/CLAUDE.md" "$TARGET/manifesto.md" "$TARGET"/roles/*.md 2>/dev/null | sort -u | tr '\n' ' ' || true)
 echo "setup: juvant-os v2 installed in $TARGET ($(sed -n 's/.*"version": "\(.*\)".*/\1/p' "$TARGET/.claude/juvant-os.json"))."
 [[ -n "$left" ]] && echo "setup: placeholders to fill in the first session: $left"
-echo "setup: next: cd $TARGET && git init (if new), then start the Chief of Staff with a fixed name so collaborator sessions can reach it: claude --name cos --remote-control. Nothing is committed yet."
+if [[ "$HOST" == vibe ]]; then
+  echo "setup: Mistral Vibe: .vibe/ and AGENTS.md written, and the hard limits guard for this company in ${VIBE_HOME:-~/.vibe}/hooks.toml."
+  echo "setup: next: cd $TARGET && git init (if new), then start the Chief of Staff: vibe. Trust the folder when Vibe asks: without that it reads neither the instructions nor the skills. Nothing is committed yet."
+else
+  echo "setup: next: cd $TARGET && git init (if new), then start the Chief of Staff with a fixed name so collaborator sessions can reach it: claude --name cos --remote-control. Nothing is committed yet."
+fi

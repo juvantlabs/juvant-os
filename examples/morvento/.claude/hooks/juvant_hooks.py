@@ -1218,7 +1218,8 @@ ACTION_KEYS = FOREIGN_KEYS | {"command", "file_path", "path", "notebook_path", "
                               "new_source", "edits", "target", "destination"}
 BUILTIN_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 UNSUPPORTED = ("juvant-os hard limits: this call doesn't come from Claude Code in a form the limits can check ({}), so "
-               "it is blocked. juvant-os supports Claude Code only: open the company repository in Claude Code.")
+               "it is blocked. This hook is Claude Code's: a company on Mistral Vibe runs `vibe-limits`, set up with "
+               "`setup.sh --host vibe`.")
 
 
 def payload_problem(ev, raw_ok):
@@ -1382,6 +1383,22 @@ def cmd_vibe_limits():
     if hasattr(signal, "setitimer"):
         signal.setitimer(signal.ITIMER_REAL, 0)  # a timeout after this line would add a second answer
     emit({"decision": "allow"})
+
+
+def cmd_vibe_session_start():
+    """Vibe's session_start: Claude Code's session context, plus the manifesto, which CLAUDE.md imports and
+    AGENTS.md (a link to it) can't: Vibe has no imports. Vibe never lets this hook block the session."""
+    global HOST
+    HOST = "vibe"
+    ev = read_event()
+    manifesto = read_text("manifesto.md")
+    head = ["# Company manifesto\n\n" + manifesto[:CONTEXT_CAP] if manifesto
+            else "WARNING: manifesto.md is missing from the company repo. Tell the CEO first thing."]
+    lines, message = session_start_context(ev, "", vibe_registration_warning())
+    out = {"hook_specific_output": {"additional_context": "\n".join(head + lines)}}
+    if message:
+        out["system_message"] = message
+    emit(out)
 
 
 # ── .claude/ protection (the hard limits must not edit themselves) ───────────
@@ -3394,9 +3411,18 @@ def github_sharing_note():
 
 def cmd_session_start():
     ev = read_event()
+    lines, message = session_start_context(ev, str(ev.get("agent_type", "")), registration_warning())
+    out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n".join(lines)}}
+    if message:
+        out["systemMessage"] = message
+    emit(out)
+
+
+def session_start_context(ev, agent, reg):
+    """What a new session is told, as (lines for the model, a message for the CEO or ""), for any host. Records
+    who the session runs as. `reg` is the host's registration warning, or ""."""
     activity("session_start", ev, source=ev.get("source", ""))
     lines = []
-    agent = str(ev.get("agent_type", ""))
     if ev.get("session_id"):
         try:
             make_dirs(STATE)
@@ -3475,20 +3501,16 @@ def cmd_session_start():
                      + ", ".join(sorted(prefixes)) + "). The hook still applied the hard limits by tool name. If the "
                      "server is the company's own, add its prefix to `known_prefixes` in .claude/limits-company.json, and "
                      "its outbound tools to the permission denies in .claude/settings.json (both ask the CEO).")
-    reg = registration_warning()
     if reg:
         lines.append(reg + " Tell the CEO first thing.")
-    out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n".join(lines)}}
-    if reg:
-        out["systemMessage"] = reg
+    message = reg
     if not ROLE_ID.match(agent) and ev.get("source") in ("startup", "resume", "clear", None):
         banner = waiting_banner()
         if banner:
-            out["systemMessage"] = (reg + "\n\n" + banner) if reg else banner
+            message = (reg + "\n\n" + banner) if reg else banner
             lines.append("The CEO already sees the 'Waiting for the CEO' list on screen. When they first write, "
                          "start from it: what's still open, and what you recommend doing first.")
-            out["hookSpecificOutput"]["additionalContext"] = "\n".join(lines)
-    emit(out)
+    return lines, message
 
 
 def cmd_subagent_stop():
@@ -3656,6 +3678,9 @@ def registration_warning():
 
 
 def cmd_fix_registration():
+    if company_host() == "vibe":
+        for path in fix_vibe_registration():
+            print(f"fix-registration: wrote {path}")
     try:
         settings = load_settings()
     except FileNotFoundError:
@@ -3690,11 +3715,200 @@ def cmd_fix_registration():
           + ", ".join(gaps) + ")")
 
 
+# ── hook registration for Mistral Vibe (.vibe/, AGENTS.md, the guard) ───────
+# A company on Vibe gets, from `update` (fix-registration), and repaired at every update:
+#   .vibe/config.toml   skills from .claude/skills, Claude Code-only skills off
+#   .vibe/hooks.toml    the limits (strict pre_tool) and the session context
+#   .vibe/agents/*.toml the agents of .claude/agents/, as Vibe subagents
+#   AGENTS.md           a link to CLAUDE.md, the one file of instructions
+#   the guard           in ~/.vibe/hooks.toml. Vibe loads .vibe/ only in a folder the user trusts; the guard, under
+#                       the same hook name, runs the limits in the companies set up on this machine when it doesn't
+#                       (when it does, Vibe keeps the project's hook and drops the guard: they never both run).
+# juvant-os writes only between its markers in the first two files and the guard's: the rest is the company's.
+VIBE_HOME = os.path.expanduser(os.environ.get("VIBE_HOME") or "~/.vibe")
+VIBE_BEGIN = "# >>> juvant-os: kept by `update`. Don't edit between these lines."
+VIBE_END = "# <<< juvant-os"
+VIBE_OFF_SKILLS = ("dashboard", "long-task", "start-collaborator")  # they need Claude Code or claude.ai
+VIBE_AGENT_HEAD = "# Made by juvant-os from .claude/agents/{}.md at every `update`: change that file, not this one.\n"
+# The company is the closest folder up from the session's with the hooks: a session can start in a subfolder.
+VIBE_RUN = ('d="$PWD"; while [ ! -f "$d/.claude/hooks/juvant_hooks.py" ] && [ "$d" != / ]; do d=$(dirname "$d"); done; '
+            'CLAUDE_PROJECT_DIR="$d" exec python3 "$d/.claude/hooks/juvant_hooks.py" {}')
+HOSTS = ("claude-code", "vibe")
+
+
+def company_host():
+    """The program this company runs on: setup passes it (JUVANT_OS_HOST), update records it in juvant-os.json."""
+    host = os.environ.get("JUVANT_OS_HOST", "")
+    if not host:
+        try:
+            with open(os.path.join(ROOT, ".claude", "juvant-os.json"), encoding="utf-8") as f:
+                host = str(json.load(f).get("host") or "")
+        except (OSError, ValueError, AttributeError):
+            host = ""
+    return host if host in HOSTS else "claude-code"
+
+
+def toml_string(text):
+    """A TOML basic string. JSON's escapes are TOML's, and json.dumps never writes the one TOML lacks (\\/)."""
+    return json.dumps(text, ensure_ascii=False)
+
+
+def with_block(text, block, top):
+    """`text` with juvant-os's block (between the markers) replaced by `block`, or added at the top or the end."""
+    whole = VIBE_BEGIN + "\n" + block.strip("\n") + "\n" + VIBE_END + "\n"
+    m = re.search(re.escape(VIBE_BEGIN) + r".*?" + re.escape(VIBE_END) + r"\n?", text, re.S)
+    if m:
+        return text[:m.start()] + whole + text[m.end():]
+    if top:  # TOML keys after a [table] belong to it: juvant-os's keys go first
+        return whole + ("\n" + text if text.strip() else "")
+    return (text.rstrip("\n") + "\n\n" if text.strip() else "") + whole
+
+
+def vibe_hook(name, kind, command, strict):
+    return (f'[[hooks]]\nname = "{name}"\ntype = "{kind}"\n' + ("strict = true\n" if strict else "")
+            + f"command = {toml_string(command)}\n")
+
+
+def vibe_agents():
+    """{.vibe/agents/<name>.toml: content} for every agent in .claude/agents/."""
+    out = {}
+    folder = os.path.join(ROOT, ".claude", "agents")
+    for fn in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        name = fn[:-3]
+        if not fn.endswith(".md") or not ROLE_ID.match(name):
+            continue
+        with open(os.path.join(folder, fn), encoding="utf-8") as f:
+            text = f.read()
+        m = re.match(r"---\n(.*?)\n---\n?(.*)", text, re.S)
+        front, body = (m.group(1), m.group(2)) if m else ("", text)
+        d = re.search(r'^description:\s*"((?:[^"\\]|\\.)*)"\s*$|^description:\s*(.+)$', front, re.M)
+        description = name
+        if d and d.group(1) is not None:
+            try:  # a YAML double-quoted string: its escapes are JSON's, for what agents' descriptions use
+                description = json.loads('"' + d.group(1) + '"')
+            except ValueError:
+                description = d.group(1)
+        elif d:
+            description = d.group(2).strip()
+        instructions = (f"Before anything else, read manifesto.md: how the company thinks. If roles/{name}.md exists, "
+                        "it's your role card: read it too. Mistral Vibe doesn't hand them to you.\n\n" + body.strip())
+        out[os.path.join(".vibe", "agents", name + ".toml")] = (
+            VIBE_AGENT_HEAD.format(name) + 'agent_type = "subagent"\n' + f"display_name = {toml_string(name)}\n"
+            + f"description = {toml_string(description)}\ninstructions = {toml_string(instructions)}\n")
+    return out
+
+
+def vibe_guard(companies):
+    """The guard's block for ~/.vibe/hooks.toml: the limits for these company folders, nothing elsewhere. Only the
+    folders listed: a hook from any folder with a .claude/ in it would run code Vibe was told not to trust."""
+    cases = " ".join(f"{shlex.quote(c.rstrip('/') + '/')}*) d={shlex.quote(c)} ;;" for c in companies)
+    command = (f'case "$(pwd -P)/" in {cases} *) exit 0 ;; esac; '
+               'CLAUDE_PROJECT_DIR="$d" exec python3 "$d/.claude/hooks/juvant_hooks.py" vibe-limits')
+    return f"# juvant-os companies: {json.dumps(companies)}\n" + vibe_hook("juvant-limits", "pre_tool", command, True)
+
+
+def guarded_companies(text):
+    m = re.search(r"^# juvant-os companies: (\[.*\])$", text, re.M)
+    try:
+        found = json.loads(m.group(1)) if m else []
+    except ValueError:
+        found = []
+    return [c for c in found if isinstance(c, str) and os.path.isfile(os.path.join(c, ".claude", "juvant-os.json"))]
+
+
+def read_or_empty(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def vibe_wanted():
+    """{absolute path: content} of every file juvant-os keeps for a company on Vibe, as it should be now."""
+    root = os.path.realpath(ROOT)
+    want = {}
+    config = os.path.join(root, ".vibe", "config.toml")
+    want[config] = with_block(read_or_empty(config), f'skill_paths = [".claude/skills"]\n'
+                              f"disabled_skills = {json.dumps(list(VIBE_OFF_SKILLS))}\n", top=True)
+    hooks = os.path.join(root, ".vibe", "hooks.toml")
+    # Last in the file: the limits check the call as the company's own hooks left it.
+    want[hooks] = with_block(read_or_empty(hooks), vibe_hook("juvant-limits", "pre_tool", VIBE_RUN.format("vibe-limits"), True)
+                             + "\n" + vibe_hook("juvant-session-start", "session_start",
+                                                VIBE_RUN.format("vibe-session-start"), False), top=False)
+    for rel, content in vibe_agents().items():
+        want[os.path.join(root, rel)] = content
+    guard = os.path.join(VIBE_HOME, "hooks.toml")
+    text = read_or_empty(guard)
+    companies = sorted(set(guarded_companies(text)) | {root})
+    want[guard] = with_block(text, vibe_guard(companies), top=False)
+    return want
+
+
+def vibe_registration_gaps():
+    """What isn't as juvant-os keeps it for Vibe: file names, plus "AGENTS.md" and "old agents"."""
+    gaps = [os.path.relpath(p, os.path.realpath(ROOT)) if p.startswith(os.path.realpath(ROOT)) else "the guard in " + p
+            for p, content in vibe_wanted().items() if read_or_empty(p) != content]
+    agents = os.path.join(ROOT, "AGENTS.md")
+    if not (os.path.islink(agents) and os.readlink(agents) == "CLAUDE.md"):
+        gaps.append("AGENTS.md")
+    if stale_vibe_agents():
+        gaps.append("old agents in .vibe/agents")
+    return gaps
+
+
+def stale_vibe_agents():
+    """Agent files juvant-os made whose .claude/agents/ file is gone."""
+    folder = os.path.join(ROOT, ".vibe", "agents")
+    if not os.path.isdir(folder):
+        return []
+    keep = {os.path.basename(p) for p in vibe_agents()}
+    return [os.path.join(folder, fn) for fn in sorted(os.listdir(folder))
+            if fn.endswith(".toml") and fn not in keep
+            and read_or_empty(os.path.join(folder, fn)).startswith(VIBE_AGENT_HEAD.format(fn[:-5]))]
+
+
+def fix_vibe_registration():
+    """Writes what vibe_registration_gaps() finds. AGENTS.md is made only where there's none: never overwritten."""
+    fixed = []
+    for path, content in vibe_wanted().items():
+        if read_or_empty(path) != content:
+            make_dirs(os.path.dirname(path))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+            fixed.append(path)
+    for path in stale_vibe_agents():
+        os.remove(path)
+        fixed.append(path)
+    agents = os.path.join(ROOT, "AGENTS.md")
+    if not os.path.lexists(agents):
+        os.symlink("CLAUDE.md", agents)
+        fixed.append(agents)
+    elif not (os.path.islink(agents) and os.readlink(agents) == "CLAUDE.md"):
+        sys.stderr.write("fix-registration: WARNING: AGENTS.md isn't a link to CLAUDE.md, so Mistral Vibe doesn't read "
+                         "the Chief of Staff's instructions. Move what it says into CLAUDE.md, then replace it: "
+                         "`ln -sf CLAUDE.md AGENTS.md`.\n")
+    return fixed
+
+
+def vibe_registration_warning():
+    try:
+        gaps = vibe_registration_gaps()
+    except (OSError, ValueError) as e:
+        gaps = [f"unreadable ({type(e).__name__})"]
+    if not gaps:
+        return ""
+    return ("WARNING: juvant-os isn't fully set up for Mistral Vibe here (" + ", ".join(gaps) + "): the hard limits, "
+            "the skills or the instructions may be missing. Fix: run `bash .claude/skills/update/update.sh` (it repairs "
+            "them even when nothing is new), then commit and start a new session.")
+
+
 COMMANDS = {
     "close-authorization": cmd_close_authorization,
     "fix-registration": cmd_fix_registration,
     "limits": cmd_limits,
     "vibe-limits": cmd_vibe_limits,
+    "vibe-session-start": cmd_vibe_session_start,
     "session-start": cmd_session_start,
     "subagent-start": cmd_subagent_start,
     "subagent-stop": cmd_subagent_stop,

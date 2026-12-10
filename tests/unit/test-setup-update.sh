@@ -9,6 +9,7 @@ ok() { echo "  ok   $1"; PASS=$((PASS+1)); }
 no() { echo "  FAIL $1"; FAIL=$((FAIL+1)); }
 check() { if eval "$2"; then ok "$1"; else no "$1"; fi; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export VIBE_HOME="$T/vibe-home"  # the Mistral Vibe guard goes here, never in the real ~/.vibe
 g() { git -c user.email=t@example.invalid -c user.name=t -c init.defaultBranch=main "$@"; }
 
 echo "== setup"
@@ -30,6 +31,23 @@ bash "$ROOT/setup.sh" "$C" >/dev/null 2>&1; check "second setup refused" "[[ $? 
 mkdir -p "$T/v1/.juvant"; bash "$ROOT/setup.sh" "$T/v1" >/dev/null 2>&1; check "v1 instance refused" "[[ $? == 1 && ! -e '$T/v1/CLAUDE.md' ]]"
 mkdir -p "$T/mine"; echo "my own" > "$T/mine/CLAUDE.md"; bash "$ROOT/setup.sh" "$T/mine" >/dev/null 2>&1
 check "existing CLAUDE.md never overwritten" "[[ \$? == 1 && \$(cat '$T/mine/CLAUDE.md') == 'my own' ]]"
+
+echo "== Mistral Vibe"
+V="$T/onvibe"
+bash "$ROOT/setup.sh" "$V" --company Acme --host vibe >/dev/null 2>&1; rc=$?
+check "setup --host vibe exits 0" "[[ $rc == 0 ]]"
+check "host recorded" "grep -q '\"host\": \"vibe\"' '$V/.claude/juvant-os.json'"
+check "AGENTS.md is a link to CLAUDE.md" "[[ -L '$V/AGENTS.md' && \$(readlink '$V/AGENTS.md') == CLAUDE.md ]]"
+check ".vibe/ written" "grep -q 'vibe-limits' '$V/.vibe/hooks.toml' && grep -q 'skill_paths' '$V/.vibe/config.toml' && [[ -f '$V/.vibe/agents/legal.toml' ]]"
+check "the guard knows the company" "grep -qF '$V' '$VIBE_HOME/hooks.toml'"
+check "a Claude Code company gets nothing of Vibe" "[[ ! -e '$C/.vibe' && ! -L '$C/AGENTS.md' ]] && grep -q '\"host\": \"claude-code\"' '$C/.claude/juvant-os.json'"
+rm "$V/.vibe/hooks.toml"
+JUVANT_OS_SETUP=1 bash "$V/.claude/skills/update/update.sh" --from "$ROOT/framework" --target "$V" >/dev/null 2>&1
+check "update keeps the host and repairs .vibe/" "grep -q '\"host\": \"vibe\"' '$V/.claude/juvant-os.json' && grep -q 'vibe-limits' '$V/.vibe/hooks.toml'"
+mkdir -p "$T/hasagents"; echo "mine" > "$T/hasagents/AGENTS.md"
+bash "$ROOT/setup.sh" "$T/hasagents" --host vibe >/dev/null 2>&1
+check "existing AGENTS.md: setup refused" "[[ \$? == 1 && \$(cat '$T/hasagents/AGENTS.md') == mine && ! -e '$T/hasagents/CLAUDE.md' ]]"
+bash "$ROOT/setup.sh" "$T/badhost" --host copilot >/dev/null 2>&1; check "unknown host refused" "[[ \$? == 2 ]]"
 
 echo "== country packs"
 K="$T/withit"; bash "$ROOT/setup.sh" "$K" --country it >/dev/null 2>&1

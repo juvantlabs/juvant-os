@@ -23,7 +23,7 @@
 # Copies every path in framework/FILES except templates/ into .claude/, removes
 # framework files that the new version no longer ships, installs the company's
 # country pack (framework/countries/<code>/ into .claude/country/), and records
-# version and country in .claude/juvant-os.json. The company's own files (CLAUDE.md, manifesto.md,
+# version, country and host (the program the company runs on) in .claude/juvant-os.json. The company's own files (CLAUDE.md, manifesto.md,
 # roles/, memory/, state/) are never touched. In .claude/settings.json only the
 # hard-limits hook registration is checked: if its matcher skips a tool, the matcher
 # is removed so the hook sees every tool (a registration removed altogether is only reported), nothing else changes. Nothing is committed: review `git status` and commit.
@@ -59,7 +59,7 @@ fi
 # Steps after the framework files are in place. They also run on "already
 # installed", so a missed step can always be caught up by running update again.
 post_install() {
-  # The hard limits only see the tools their hook is registered for.
+  # The hard limits only see the tools their hook is registered for (on Mistral Vibe: .vibe/ and the guard too).
   if [[ -f "$TARGET/.claude/settings.json" && -f "$TARGET/.claude/hooks/juvant_hooks.py" ]]; then
     CLAUDE_PROJECT_DIR="$TARGET" python3 "$TARGET/.claude/hooks/juvant_hooks.py" fix-registration \
       || echo "update: WARNING: couldn't check the hard-limits hook registration in .claude/settings.json. Ask the Chief of Staff to check it." >&2
@@ -177,6 +177,15 @@ while IFS= read -r p; do
   cp "$FW/$p" "$TARGET/$d"; copied=$((copied+1))
 done <<< "$NEW"
 
+# The program the company runs on: setup passes it, then it stays as recorded.
+HOST="${JUVANT_OS_HOST:-}"
+if [[ -z "$HOST" && -f "$TARGET/.claude/juvant-os.json" ]]; then
+  HOST="$(sed -n 's/.*"host": "\([a-z-]*\)".*/\1/p' "$TARGET/.claude/juvant-os.json")"
+fi
+HOST="${HOST:-claude-code}"
+[[ "$HOST" == claude-code || "$HOST" == vibe ]] || { echo "update: unknown host '$HOST' in .claude/juvant-os.json" >&2; exit 2; }
+export JUVANT_OS_HOST="$HOST"
+
 # Country pack: the code passed now, else the one recorded at the last install.
 if [[ -z "$COUNTRY" && -f "$TARGET/.claude/juvant-os.json" ]]; then
   COUNTRY="$(sed -n 's/.*"country": "\([a-z-]*\)".*/\1/p' "$TARGET/.claude/juvant-os.json")"
@@ -202,8 +211,8 @@ fi
 
 mkdir -p "$TARGET/.claude/juvant-os"
 cp "$FW/FILES" "$OLD_FILES"
-printf '{\n  "version": "%s",\n  "commit": "%s",\n  "country": "%s",\n  "country_pack": "%s",\n  "installed": "%s"\n}\n' \
-  "$VERSION" "$COMMIT" "$COUNTRY" "$PACK" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$TARGET/.claude/juvant-os.json"
+printf '{\n  "version": "%s",\n  "commit": "%s",\n  "country": "%s",\n  "country_pack": "%s",\n  "host": "%s",\n  "installed": "%s"\n}\n' \
+  "$VERSION" "$COMMIT" "$COUNTRY" "$PACK" "$HOST" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$TARGET/.claude/juvant-os.json"
 
 if [[ -f "$TARGET/.claude/extensions/lock.json" && -f "$TARGET/.claude/skills/extensions/extensions.py" ]]; then
   python3 "$TARGET/.claude/skills/extensions/extensions.py" check \
