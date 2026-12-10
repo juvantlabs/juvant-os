@@ -2463,10 +2463,12 @@ class VibeCompany(HookCase):
         self.assertIn("vibe-limits", self.hook_command(hooks, "juvant-limits"))
         self.assertIn("strict = true", hooks)
         self.assertIn("vibe-session-start", self.hook_command(hooks, "juvant-session-start"))
-        for agent in ("legal", "finance", "ethics", "collaborator"):
+        for agent in ("legal", "finance", "ethics"):
             text = self.read(f".vibe/agents/{agent}.toml")
             self.assertIn('agent_type = "subagent"', text)
             self.assertIn(f"roles/{agent}.md", text)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".vibe", "agents", "collaborator.toml")),
+                         "a collaborator session's agent: Vibe has no collaborator sessions")
         self.assertIn(self.repo, self.guard())
         self.assertEqual(self.fix().stdout, "", "a second run has nothing to repair")
 
@@ -2475,8 +2477,13 @@ class VibeCompany(HookCase):
             import tomllib
         except ImportError:
             self.skipTest("tomllib needs Python 3.11")
-        self.write(".claude/agents/odd.md", '---\nname: odd\ndescription: "Says \\"hi\\" and \\\\ back"\n---\nTabs\tand """quotes""" and \'\'\'.\n')
+        self.write(".claude/agents/odd.md", '---\nname: odd\ndescription: "Says \\"hi\\" and \\\\ back"\n---\nTabs\tand """quotes""" and \'\'\'.\x7f\n')
+        self.write(".claude/agents/folded.md", "---\nname: folded\ndescription: >\n  Two lines\n  folded.\nmodel: inherit\n---\nBody.\n")
+        self.write(".claude/agents/single.md", "---\nname: single\ndescription: 'It''s quoted'\n---\nBody.\n")
         self.fix()
+        for name, want in (("folded", "Two lines folded."), ("single", "It's quoted")):
+            with open(os.path.join(self.repo, f".vibe/agents/{name}.toml"), "rb") as f:
+                self.assertEqual(tomllib.load(f)["description"], want)
         for rel in (".vibe/config.toml", ".vibe/hooks.toml", ".vibe/agents/odd.toml"):
             with open(os.path.join(self.repo, rel), "rb") as f:
                 tomllib.load(f)
@@ -2534,22 +2541,45 @@ class VibeCompany(HookCase):
         shutil.copytree(os.path.join(self.repo, ".claude"), os.path.join(stranger, ".claude"))  # not set up here
         rc, out = self.run_command(command, stranger, dict(push, cwd=stranger))
         self.assertEqual((rc, out), (0, ""), "outside the companies set up here the guard runs nothing")
-        shutil.rmtree(other)
+        nested = os.path.join(other, "inner")
+        shutil.copytree(os.path.join(self.repo, ".claude"), os.path.join(nested, ".claude"))
+        self.fix(nested)
+        rc, out = self.run_command(self.hook_command(self.guard(), "juvant-limits").replace("exec python3", "echo"),
+                                   nested, {})
+        self.assertEqual(out, os.path.join(nested, ".claude", "hooks", "juvant_hooks.py") + " vibe-limits",
+                         "a company inside another one runs its own limits")
+        os.remove(os.path.join(other, ".claude", "juvant-os.json"))
+        unmounted = "/Volumes/jv2-not-mounted-" + str(os.getpid())
+        with open(os.path.join(self.home, "hooks.toml"), encoding="utf-8") as f:
+            text = f.read()
+        with open(os.path.join(self.home, "hooks.toml"), "w", encoding="utf-8") as f:
+            f.write(re.sub(r'(# juvant-os companies: \[)', '\\g<1>"' + unmounted + '", ', text))
         self.fix()
-        self.assertNotIn(other, self.guard(), "a company that's gone leaves the guard")
+        self.assertNotIn(f'"{other}"', self.guard(), "a folder that's no longer a company leaves the guard")
+        self.assertIn(unmounted, self.guard(), "a company on a disk not mounted now keeps it")
 
     def test_the_project_hook_fails_closed_without_the_company(self):
         self.fix()
         command = self.hook_command(self.read(".vibe/hooks.toml"), "juvant-limits")
-        sub = os.path.join(self.repo, "memory")
-        os.makedirs(sub)
-        rc, out = self.run_command(command, sub, {"hook_event_name": "pre_tool", "session_id": "s", "cwd": sub,
-                                                  "tool_name": "file_system.bash", "tool_input": {"command": "ls"}})
+        rc, out = self.run_command(command, self.repo, {"hook_event_name": "pre_tool", "session_id": "s", "cwd": self.repo,
+                                                        "tool_name": "file_system.bash", "tool_input": {"command": "ls"}})
         self.assertEqual((rc, json.loads(out)["decision"]), (0, "allow"))
-        nowhere = tempfile.mkdtemp(prefix="jv2-nowhere-")
+        nowhere = tempfile.mkdtemp(prefix="jv2-nowhere-")  # vibe --add-dir <company>, started elsewhere
         self.addCleanup(shutil.rmtree, nowhere, True)
         rc, _ = self.run_command(command, nowhere, {})
         self.assertNotEqual(rc, 0, "a strict hook that fails blocks the call")
+
+    def test_a_key_the_company_sets_too_is_reported_not_written(self):
+        self.write(".vibe/config.toml", 'skill_paths = ["mine"]\n')
+        self.write(".vibe/hooks.toml", 'hooks = []\n')
+        p = self.fix()
+        self.assertEqual(self.read(".vibe/config.toml"), 'skill_paths = ["mine"]\n', "left valid, as it was")
+        self.assertEqual(self.read(".vibe/hooks.toml"), 'hooks = []\n')
+        self.assertIn("sets `skill_paths`", p.stderr)
+        self.assertIn("sets `hooks`", p.stderr)
+        rc, out, _ = self.run_hook("vibe-session-start", {"hook_event_name": "session_start", "session_id": "v",
+                                                          "source": "startup", "cwd": self.repo})
+        self.assertIn("config.toml sets `skill_paths` itself", out["system_message"])
 
     def test_session_start(self):
         rc, out, _ = self.run_hook("vibe-session-start", {"hook_event_name": "session_start", "session_id": "v1",

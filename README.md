@@ -174,7 +174,9 @@ cd ~/Projects/acme && git init
 vibe
 ```
 
-Trust the folder when Vibe asks: until you do, it reads neither the instructions nor the skills. Setup also adds a guard to `~/.vibe/hooks.toml`, which applies the hard limits in this company whether the folder is trusted or not. Once the folder is trusted, Vibe shows the line `Duplicate hook name: 'juvant-limits'`: that's the guard giving way to the company's own hook.
+Start `vibe` in the company folder itself, not a subfolder, and trust the folder when Vibe asks: otherwise it reads neither the instructions nor the skills nor the advisors.
+
+Setup also adds a guard to `~/.vibe/hooks.toml`. On this computer, it applies the hard limits in this company's folders even when Vibe doesn't load the company's own settings: an untrusted folder or a subfolder. On another computer, run `bash .claude/skills/update/update.sh` once in the company to add the guard there. When the company's own hook is loaded, Vibe shows the line `Duplicate hook name: 'juvant-limits'`: that's the guard giving way to it.
 
 Add `--country it` for the Italian pack. You can also pass `--ceo`, `--cos`, `--legal`, `--finance` and `--ethics` names; the Chief of Staff fills in whatever you leave out with you.
 

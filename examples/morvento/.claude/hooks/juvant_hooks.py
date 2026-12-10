@@ -17,6 +17,7 @@ company repo); the config sits next to this file. Standard library only.
 import fnmatch
 import glob
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -3623,7 +3624,22 @@ def nudge_after_limits():
         activity("nudge", LAST_EVENT, note=note[:80], tool=str(LAST_EVENT.get("tool_name", "")))
 
 
-# ── hook registration in .claude/settings.json ──────────────────────────────
+# ── hook registration: the company's program, Claude Code's .claude/settings.json ──
+HOSTS = ("claude-code", "vibe")
+
+
+def company_host():
+    """The program this company runs on: setup passes it (JUVANT_OS_HOST), update records it in juvant-os.json."""
+    host = os.environ.get("JUVANT_OS_HOST", "")
+    if not host:
+        try:
+            with open(os.path.join(ROOT, ".claude", "juvant-os.json"), encoding="utf-8") as f:
+                host = str(json.load(f).get("host") or "")
+        except (OSError, ValueError, AttributeError):
+            host = ""
+    return host if host in HOSTS else "claude-code"
+
+
 def matcher_covers(matcher, tool):
     """Claude Code's matcher rule: empty or "*" matches every tool, otherwise a regex
     matched against the whole tool name."""
@@ -3730,27 +3746,18 @@ VIBE_BEGIN = "# >>> juvant-os: kept by `update`. Don't edit between these lines.
 VIBE_END = "# <<< juvant-os"
 VIBE_OFF_SKILLS = ("dashboard", "long-task", "start-collaborator")  # they need Claude Code or claude.ai
 VIBE_AGENT_HEAD = "# Made by juvant-os from .claude/agents/{}.md at every `update`: change that file, not this one.\n"
-# The company is the closest folder up from the session's with the hooks: a session can start in a subfolder.
-VIBE_RUN = ('d="$PWD"; while [ ! -f "$d/.claude/hooks/juvant_hooks.py" ] && [ "$d" != / ]; do d=$(dirname "$d"); done; '
-            'CLAUDE_PROJECT_DIR="$d" exec python3 "$d/.claude/hooks/juvant_hooks.py" {}')
-HOSTS = ("claude-code", "vibe")
-
-
-def company_host():
-    """The program this company runs on: setup passes it (JUVANT_OS_HOST), update records it in juvant-os.json."""
-    host = os.environ.get("JUVANT_OS_HOST", "")
-    if not host:
-        try:
-            with open(os.path.join(ROOT, ".claude", "juvant-os.json"), encoding="utf-8") as f:
-                host = str(json.load(f).get("host") or "")
-        except (OSError, ValueError, AttributeError):
-            host = ""
-    return host if host in HOSTS else "claude-code"
+# Vibe reads .vibe/ only from the folder the session starts in, so the company is that folder. Started from
+# anywhere else (vibe --add-dir), the hook finds no juvant_hooks.py there, fails, and the strict hook blocks.
+VIBE_RUN = 'CLAUDE_PROJECT_DIR="$PWD" exec python3 "$PWD/.claude/hooks/juvant_hooks.py" {}'
+VIBE_NO_AGENT = {"collaborator"}  # a collaborator session's agent, and Vibe has no collaborator sessions
+# Top-level keys juvant-os sets: the company setting one too would make the file invalid, and Vibe wouldn't start.
+VIBE_OWN_KEYS = {"config.toml": ("skill_paths", "disabled_skills"), "hooks.toml": ("hooks",)}
 
 
 def toml_string(text):
-    """A TOML basic string. JSON's escapes are TOML's, and json.dumps never writes the one TOML lacks (\\/)."""
-    return json.dumps(text, ensure_ascii=False)
+    """A TOML basic string. JSON's escapes are TOML's, and json.dumps never writes the one TOML lacks (\\/); DEL
+    is the one control character JSON leaves raw and TOML refuses."""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def with_block(text, block, top):
@@ -3775,21 +3782,13 @@ def vibe_agents():
     folder = os.path.join(ROOT, ".claude", "agents")
     for fn in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         name = fn[:-3]
-        if not fn.endswith(".md") or not ROLE_ID.match(name):
+        if not fn.endswith(".md") or not ROLE_ID.match(name) or name in VIBE_NO_AGENT:
             continue
         with open(os.path.join(folder, fn), encoding="utf-8") as f:
             text = f.read()
         m = re.match(r"---\n(.*?)\n---\n?(.*)", text, re.S)
         front, body = (m.group(1), m.group(2)) if m else ("", text)
-        d = re.search(r'^description:\s*"((?:[^"\\]|\\.)*)"\s*$|^description:\s*(.+)$', front, re.M)
-        description = name
-        if d and d.group(1) is not None:
-            try:  # a YAML double-quoted string: its escapes are JSON's, for what agents' descriptions use
-                description = json.loads('"' + d.group(1) + '"')
-            except ValueError:
-                description = d.group(1)
-        elif d:
-            description = d.group(2).strip()
+        description = yaml_description(front) or name
         instructions = (f"Before anything else, read manifesto.md: how the company thinks. If roles/{name}.md exists, "
                         "it's your role card: read it too. Mistral Vibe doesn't hand them to you.\n\n" + body.strip())
         out[os.path.join(".vibe", "agents", name + ".toml")] = (
@@ -3798,10 +3797,41 @@ def vibe_agents():
     return out
 
 
+def yaml_description(front):
+    """The `description:` of an agent's front matter: plain, quoted, or folded over the lines below it."""
+    m = re.search(r"^description:[ \t]*(.*)$", front, re.M)
+    if not m:
+        return ""
+    value = m.group(1).strip()
+    if value[:1] in (">", "|"):
+        rest = front[m.end():].split("\n")[1:]
+        lines = [ln.strip() for ln in itertools.takewhile(lambda ln: not ln.strip() or ln[:1] in " \t", rest)]
+        return (" " if value[0] == ">" else "\n").join(ln for ln in lines if ln)
+    if value[:1] == '"':
+        try:  # YAML's double-quoted escapes are JSON's, for what a description uses
+            return json.loads(value)
+        except ValueError:
+            return value.strip('"')
+    if value[:1] == "'":
+        return value[1:-1].replace("''", "'") if value.endswith("'") and len(value) > 1 else value.strip("'")
+    return value
+
+
+def own_key_clash(name, text):
+    """A top-level key juvant-os sets that the company's part of the file sets too, or ""."""
+    outside = re.sub(re.escape(VIBE_BEGIN) + r".*?" + re.escape(VIBE_END), "", text, flags=re.S)
+    for key in VIBE_OWN_KEYS[name]:
+        if re.search(r"^[ \t]*" + key + r"[ \t]*=", outside, re.M):
+            return key
+    return ""
+
+
 def vibe_guard(companies):
     """The guard's block for ~/.vibe/hooks.toml: the limits for these company folders, nothing elsewhere. Only the
     folders listed: a hook from any folder with a .claude/ in it would run code Vibe was told not to trust."""
-    cases = " ".join(f"{shlex.quote(c.rstrip('/') + '/')}*) d={shlex.quote(c)} ;;" for c in companies)
+    # The longest path first: a company inside another one is matched before it.
+    cases = " ".join(f"{shlex.quote(c.rstrip('/') + '/')}*) d={shlex.quote(c)} ;;"
+                     for c in sorted(companies, key=len, reverse=True))
     command = (f'case "$(pwd -P)/" in {cases} *) exit 0 ;; esac; '
                'CLAUDE_PROJECT_DIR="$d" exec python3 "$d/.claude/hooks/juvant_hooks.py" vibe-limits')
     return f"# juvant-os companies: {json.dumps(companies)}\n" + vibe_hook("juvant-limits", "pre_tool", command, True)
@@ -3813,7 +3843,9 @@ def guarded_companies(text):
         found = json.loads(m.group(1)) if m else []
     except ValueError:
         found = []
-    return [c for c in found if isinstance(c, str) and os.path.isfile(os.path.join(c, ".claude", "juvant-os.json"))]
+    # A folder that's missing stays (a disk not mounted now); one that's there and no longer a company goes.
+    return [c for c in found if isinstance(c, str) and os.path.isabs(c)
+            and (not os.path.exists(c) or os.path.isfile(os.path.join(c, ".claude", "juvant-os.json")))]
 
 
 def read_or_empty(path):
@@ -3832,10 +3864,13 @@ def vibe_wanted():
     want[config] = with_block(read_or_empty(config), f'skill_paths = [".claude/skills"]\n'
                               f"disabled_skills = {json.dumps(list(VIBE_OFF_SKILLS))}\n", top=True)
     hooks = os.path.join(root, ".vibe", "hooks.toml")
-    # Last in the file: the limits check the call as the company's own hooks left it.
+    # Last in this file: the limits check the call as the company's own hooks here left it.
     want[hooks] = with_block(read_or_empty(hooks), vibe_hook("juvant-limits", "pre_tool", VIBE_RUN.format("vibe-limits"), True)
                              + "\n" + vibe_hook("juvant-session-start", "session_start",
                                                 VIBE_RUN.format("vibe-session-start"), False), top=False)
+    for path in (config, hooks):
+        if own_key_clash(os.path.basename(path), read_or_empty(path)):
+            del want[path]  # written, the file would be invalid: vibe_clashes() reports it instead
     for rel, content in vibe_agents().items():
         want[os.path.join(root, rel)] = content
     guard = os.path.join(VIBE_HOME, "hooks.toml")
@@ -3845,10 +3880,22 @@ def vibe_wanted():
     return want
 
 
+def vibe_clashes():
+    """[(file, key)] where the company sets a key juvant-os needs to set."""
+    out = []
+    for name in VIBE_OWN_KEYS:
+        key = own_key_clash(name, read_or_empty(os.path.join(ROOT, ".vibe", name)))
+        if key:
+            out.append((".vibe/" + name, key))
+    return out
+
+
 def vibe_registration_gaps():
     """What isn't as juvant-os keeps it for Vibe: file names, plus "AGENTS.md" and "old agents"."""
-    gaps = [os.path.relpath(p, os.path.realpath(ROOT)) if p.startswith(os.path.realpath(ROOT)) else "the guard in " + p
+    root = os.path.realpath(ROOT) + os.sep
+    gaps = [p[len(root):] if p.startswith(root) else "the guard in " + p
             for p, content in vibe_wanted().items() if read_or_empty(p) != content]
+    gaps += [f"{name} sets `{key}` itself" for name, key in vibe_clashes()]
     agents = os.path.join(ROOT, "AGENTS.md")
     if not (os.path.islink(agents) and os.readlink(agents) == "CLAUDE.md"):
         gaps.append("AGENTS.md")
@@ -3880,6 +3927,10 @@ def fix_vibe_registration():
     for path in stale_vibe_agents():
         os.remove(path)
         fixed.append(path)
+    for name, key in vibe_clashes():
+        sys.stderr.write(f"fix-registration: WARNING: {name} sets `{key}`, which juvant-os sets too: the file is left "
+                         f"as it is, since both together would make it invalid for Mistral Vibe. Remove `{key}` from "
+                         "the company's lines, with the CEO, then run update again.\n")
     agents = os.path.join(ROOT, "AGENTS.md")
     if not os.path.lexists(agents):
         os.symlink("CLAUDE.md", agents)
