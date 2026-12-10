@@ -2,17 +2,18 @@
 
 # 🧭 juvant-os
 
-### Run your company with Claude, without losing control of it.
+### Run your company with an AI Chief of Staff, without losing control of it.
 
-A Chief of Staff in Claude Code, three advisors who never veto,<br>
+One agent you talk to, three advisors who never veto,<br>
 memory you can read in git, and hard limits that hold.
 
 [![CI](https://github.com/juvantlabs/juvant-os/actions/workflows/v2.yml/badge.svg)](https://github.com/juvantlabs/juvant-os/actions/workflows/v2.yml)
 [![Release](https://img.shields.io/github/v/release/juvantlabs/juvant-os?label=release)](https://github.com/juvantlabs/juvant-os/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
-[![Built with Claude Code](https://img.shields.io/badge/built%20with-Claude%20Code-blueviolet)](https://docs.anthropic.com/en/docs/claude-code)
+[![Runs on Claude Code](https://img.shields.io/badge/runs%20on-Claude%20Code-blueviolet)](https://docs.anthropic.com/en/docs/claude-code)
+[![Runs on Mistral Vibe](https://img.shields.io/badge/runs%20on-Mistral%20Vibe-orange)](https://github.com/mistralai/mistral-vibe)
 
-[**Quick start**](#-quick-start) · [**How it works**](#%EF%B8%8F-how-it-works) · [**Hard limits**](#%EF%B8%8F-hard-limits) · [**Skills**](#-skills) · [**Extensions**](#-extensions) · [**Try Morvento**](#-try-it-on-morvento) · [**Coming from v1**](#%EF%B8%8F-coming-from-v1)
+[**Quick start**](#-quick-start) · [**How it works**](#%EF%B8%8F-how-it-works) · [**Hard limits**](#%EF%B8%8F-hard-limits) · [**Claude Code or Vibe**](#-claude-code-or-mistral-vibe) · [**Skills**](#-skills) · [**Extensions**](#-extensions) · [**Try Morvento**](#-try-it-on-morvento)
 
 </div>
 
@@ -20,30 +21,30 @@ memory you can read in git, and hard limits that hold.
 
 ## ✨ What is juvant-os?
 
-juvant-os turns a private git repository into a small company's operating system, run from [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
+juvant-os turns a private git repository into a small company's operating system. You open the repository in an agent program, [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Mistral Vibe](https://github.com/mistralai/mistral-vibe), and work from there.
 
-You, the CEO, talk to one agent: your **Chief of Staff**. It does the small things itself and brings in collaborators for the rest. Before anything is signed, sent or paid, **legal**, **finance** and **ethics** read it with fresh eyes. They advise; you decide.
+You, the CEO, talk to one agent: your **Chief of Staff**. It does the small things itself and hands the rest to collaborators. Before anything is signed, sent or paid, **legal**, **finance** and **ethics** read it with fresh eyes. They advise; you decide.
 
-Everything the company knows lives as plain markdown in its own repository: decisions, facts, journal, deadlines. Nothing runs behind your back. A few rules are not left to the model at all: **hooks enforce them on every tool call.**
+Everything the company knows is plain markdown in its own repository: decisions, facts, journal, deadlines. Nothing runs behind your back. A few rules aren't left to the model at all: **a hook checks them before every tool call.**
 
 <table>
 <tr>
 <td width="33%" valign="top">
 
 ### 🗣️ One conversation
-The Chief of Staff is the only agent you have to talk to. It briefs collaborators, runs long tasks while you're away, and tells you what is waiting for you.
+The Chief of Staff is the only agent you have to talk to. It briefs collaborators, keeps track of what's open, and tells you what's waiting for you.
 
 </td>
 <td width="33%" valign="top">
 
 ### 📜 One manifesto
-A single page says how your company thinks. Every agent receives it at the start of every session, so values travel to cases no rule foresaw.
+A single page says how your company thinks. Every agent gets it at the start of every session, so your values reach cases no rule foresaw.
 
 </td>
 <td width="33%" valign="top">
 
 ### 🔒 Hard limits
-Agents draft, you send. No payments. No secrets in the repo. Nothing overwritten or deleted without you. Checked by hooks, not left to good intentions.
+Agents draft, you send. No payments. No secrets in the repo. Nothing overwritten or deleted without you. Enforced by a hook, not left to good intentions.
 
 </td>
 </tr>
@@ -56,7 +57,7 @@ Agents draft, you send. No payments. No secrets in the repo. Nothing overwritten
 ```mermaid
 flowchart LR
     CEO(["👤 CEO"]) <--> CoS["🧭 Chief of Staff<br/><i>CLAUDE.md + manifesto</i>"]
-    CoS --> C["🤝 Collaborators<br/><i>subagents or background sessions</i>"]
+    CoS --> C["🤝 Collaborators<br/><i>subagents or sessions</i>"]
     CoS -. "before it's signed, sent or paid" .-> R["⚖️ Legal · 💶 Finance · 🌱 Ethics<br/><i>fresh-context reviewers</i>"]
     CoS <--> M[("🧠 memory/<br/><i>markdown in git</i>")]
     H{{"🛡️ Hooks<br/>hard limits"}} -. "every tool call" .- CoS
@@ -65,31 +66,50 @@ flowchart LR
 
 | Piece | What it is | Where it lives |
 |---|---|---|
-| 🧭 **Chief of Staff** | Your counterpart. Small work itself, bigger work to collaborators, decisions back to you with a recommendation. | `CLAUDE.md` |
-| 📜 **Manifesto** | Who you are, what you value, how you decide, what you never do, how you sound. One page. | `manifesto.md` |
-| ⚖️💶🌱 **Advisors** | Legal, finance and ethics. Read-only reviewers that return a verdict and findings, never a decision. Each has a name and a role card with your positions: payment terms, liability caps, cash buffer, the lines you hold. | `roles/*.md`, `.claude/agents/` |
-| 🤝 **Collaborators** | Marketing, technology, anything else: general-purpose agents with a brief and the right skills. Quick tasks run as subagents; long ones as background sessions you can open and join. | started on demand |
+| 🧭 **Chief of Staff** | Your counterpart. Does small work itself, gives bigger work to collaborators, brings decisions back to you with a recommendation. | `CLAUDE.md` (Vibe reads it through `AGENTS.md`, a link to it) |
+| 📜 **Manifesto** | One page: who you are, what you value, how you decide, what you never do, how you sound. | `manifesto.md` |
+| ⚖️💶🌱 **Advisors** | Legal, finance and ethics. Reviewers that return a verdict and findings, never a decision. Each has a name and a role card with your positions: payment terms, liability caps, cash buffer, the lines you hold. | `roles/*.md`, `.claude/agents/` |
+| 🤝 **Collaborators** | Marketing, technology, anything else: agents with a brief and the right skills. | started on demand |
 | 🧠 **Memory** | Decisions, durable facts, a daily journal, deadlines, project cards. Searchable with `grep`, reviewable in every commit. | `memory/` |
-| 🛡️ **Hooks** | Hard limits, the manifesto injected at start, reviewer nudges, private files, an activity log. | `.claude/hooks/` |
-| 📊 **Dashboard** | A read-only page built from the repo by a script and published privately to you on claude.ai. | `.claude/dashboard/` |
+| 🛡️ **Hooks** | The hard limits, the manifesto at session start, private files, an activity log. | `.claude/hooks/` |
 
 ---
 
 ## 🛡️ Hard limits
 
-The same in every session, for every agent, enforced by hooks before the tool runs:
+The same in every session, for every agent, checked before the tool runs:
 
 | | Limit | In practice |
 |:-:|---|---|
 | ✉️ | **Outbound is draft-only** | Agents draft mail, posts, invites and contracts. Sending, forwarding, replying, publishing and sharing are denied: the CEO sends. |
 | 💳 | **No money movement** | Payments, transfers, refunds and issuing invoices are denied. Reading the bank and the invoices is fine. Money moves in the vendor's own UI, by the CEO. |
-| 🔑 | **No secrets** | Secret-shaped text is refused in files, memory and commands. Secrets are stored by the CEO, from their own terminal. |
-| 🗑️ | **Nothing lost without the CEO** | Overwriting, deleting, moving and renaming documents or mail, `git reset --hard` and `git clean -f` ask the CEO. Force push is denied. Creating never asks: uploads set their conflict behaviour to `fail` or `rename`. |
+| 🔑 | **No secrets** | Secret-shaped text is refused in files, memory and commands. The CEO stores secrets from their own terminal. |
+| 🗑️ | **Nothing lost without the CEO** | Overwriting, deleting, moving or renaming documents and mail, `git reset --hard` and `git clean -f` ask the CEO. Force push is denied. Creating never asks. |
 
-A company can **add** its own rules in `.claude/limits-company.json`, never remove one. A file can be made **private** to some roles only, with the `private-file` skill. For a long unattended task, the CEO approves an **authorization** once, at the start; money, outbound and secrets stay denied anyway.
+A company can **add** its own rules in `.claude/limits-company.json`, but never remove one. The `private-file` skill makes a file **private** to some roles only. For a long unattended task, the CEO approves an **authorization** once, at the start; money, outbound and secrets stay denied anyway.
 
 > [!IMPORTANT]
-> The hard limits are **guardrails against mistakes, not isolation.** They stop an agent from doing the wrong thing by accident; they are not a sandbox against a determined attacker on your machine.
+> The hard limits are **guardrails against mistakes, not isolation.** They stop an agent from doing the wrong thing by accident. They aren't a sandbox against a determined attacker on your machine.
+
+---
+
+## 🔀 Claude Code or Mistral Vibe
+
+A company runs on one program, chosen at setup. Both run the same Chief of Staff, advisors, memory, skills and hard limits: one rule engine checks the limits, with a small adapter for each program.
+
+| | Claude Code | Mistral Vibe |
+|---|:-:|:-:|
+| Chief of Staff, advisors, memory, manifesto | ✅ | ✅ |
+| Hard limits | ✅ | ✅ |
+| A limit that asks the CEO | asks | blocks, and says why |
+| Files private to some roles | ✅ | only the Chief of Staff's own session reads them |
+| Skills | ✅ all 32 | ✅ all but the three below |
+| Collaborator sessions in the background (`start-collaborator`) | ✅ | ➖ subagents only |
+| Long unattended tasks (`long-task`) | ✅ | ➖ |
+| Dashboard published on claude.ai (`dashboard`) | ✅ | ➖ |
+| Remote Control from your phone | ✅ | ➖ |
+
+Vibe can't ask the CEO from a hook. So a call that Claude Code would put to the CEO, such as a change in `.claude/` or to the private-file registry, is blocked on Vibe: the agent tells the CEO what it meant to do, and the CEO does it themselves.
 
 ---
 
@@ -108,58 +128,61 @@ A company can **add** its own rules in `.claude/limits-company.json`, never remo
 | 🔐 | **Control** | `private-file` · `project-repo` · `dashboard` |
 | 🔄 | **Framework** | `update` · `extensions` · `bugfix` · `country-pack` |
 
-Many legal, finance, marketing and small-business skills are adapted from [anthropics/knowledge-work-plugins](https://github.com/anthropics/knowledge-work-plugins) (Apache 2.0) for juvant-os: company context, draft-only outbound, local practice. Details in [`framework/skills/THIRD_PARTY.md`](framework/skills/THIRD_PARTY.md).
+Many legal, finance, marketing and small-business skills are adapted from [anthropics/knowledge-work-plugins](https://github.com/anthropics/knowledge-work-plugins) (Apache 2.0): company context, draft-only outbound, local practice. Details in [`framework/skills/THIRD_PARTY.md`](framework/skills/THIRD_PARTY.md).
 
-### 🌍 Country packs
-
-Skills are country-neutral. A country pack adds the local legal, fiscal, marketing and format rules: 🇮🇹 **Italy** ships today (`--country it`: e-invoicing, F24, GDPR practice, formats). For another country, the `country-pack` skill drafts one with you in the first session.
+**Country packs.** Skills are country-neutral. A country pack adds local legal, tax, marketing and format rules. 🇮🇹 **Italy** ships today (`--country it`: e-invoicing, F24, GDPR practice, formats). For another country, the `country-pack` skill drafts one with you in the first session.
 
 ---
 
 ## 🧩 Extensions
 
-Need more than the framework ships? An **extension** adds skills, and possibly stricter limits, to your company. It is developed and released outside juvant-os, in [**juvantlabs/juvant-os-extensions**](https://github.com/juvantlabs/juvant-os-extensions) for the official ones.
+An **extension** adds skills, and possibly stricter limits, to the companies that choose it. It's developed and released outside juvant-os: the official ones are in [**juvantlabs/juvant-os-extensions**](https://github.com/juvantlabs/juvant-os-extensions).
 
-An extension is one or more skills plus what a skill alone can't say: a version and the juvant-os versions it fits, the connectors and company folders it needs, any companion service, its own limits and its default settings. The CEO sees all of it before confirming.
-
-Why not just more skills? A skill in juvant-os reaches every company at its next update, and a skill copied by hand into one company is looked after by no one. An extension reaches only the companies that choose it, with its own releases, and juvant-os still tracks, checks and updates it. **What every company needs goes into juvant-os; what only some need becomes an extension.** The full comparison is in [Why extensions](https://github.com/juvantlabs/juvant-os-extensions#why-extensions-and-not-just-more-skills).
-
-Ask the Chief of Staff, for example *"install the `hello` extension from juvantlabs/juvant-os-extensions"*. It reads the extension, tells you what it does and **which new permissions it asks for**, and installs it only after you confirm. Updating, restoring and removing work the same way.
+What every company needs goes into juvant-os; what only some need becomes an extension. Ask the Chief of Staff, for example *"install the `hello` extension from juvantlabs/juvant-os-extensions"*. It tells you what the extension does and **which new permissions it asks for**, and installs it only after you confirm.
 
 - 📄 **Text only.** Skills and limits, never scripts, hooks or settings.
-- 🔒 **Only stricter.** An extension can add rules that deny or ask; it can never loosen a hard limit.
-- 📌 **Pinned.** Only published GitHub releases install, pinned to their commit, and checked again at every session start.
+- 🔒 **Only stricter.** An extension can add rules that deny or ask. It can never loosen a hard limit.
+- 📌 **Pinned.** Only published GitHub releases install, pinned to their commit and checked again at every session start.
 
-How to use, write and release one: [juvant-os-extensions](https://github.com/juvantlabs/juvant-os-extensions#readme). Needs juvant-os v2.1.0 or later.
+How to use, write and release one: [juvant-os-extensions](https://github.com/juvantlabs/juvant-os-extensions#readme).
 
 ---
 
 ## 🚀 Quick start
 
-**You need:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), `git`, `bash`, `python3` and `curl`, on macOS or Linux.
+**You need:** `git`, `bash`, `python3` and `curl` on macOS or Linux, plus [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Mistral Vibe](https://github.com/mistralai/mistral-vibe).
 
-Claude Code is the only supported program: open the company repository in Claude Code. Other agent programs, such as GitHub Copilot CLI or Mistral Vibe, aren't supported: where one runs the hard-limits hook, the hook blocks every call it makes.
-
-**1. Install from an official release** (juvant-os installs from nothing else):
+**1. Get an official release.** juvant-os installs from nothing else:
 
 ```bash
 git clone --branch v2.2.2 https://github.com/juvantlabs/juvant-os.git /tmp/juvant-os
-bash /tmp/juvant-os/setup.sh ~/Projects/acme --company "Acme" --language English
 ```
 
-Add `--country it` for the Italian pack. You can also pass `--ceo`, `--cos`, `--legal`, `--finance` and `--ethics` names; whatever you leave out, the Chief of Staff fills in with you.
-
-**2. Make it a repository and start your Chief of Staff:**
+**2. Create the company.** On Claude Code:
 
 ```bash
-cd ~/Projects/acme
-git init
+bash /tmp/juvant-os/setup.sh ~/Projects/acme --company "Acme" --language English
+cd ~/Projects/acme && git init
 claude --name cos --remote-control
 ```
 
-**3. In the first session**, the Chief of Staff writes the manifesto with you, names the advisors, fills in the role cards and records the setup as your first decision. Then commit, ideally to a **private** repository.
+On Mistral Vibe (juvant-os v2.3.0 or later, tested with Vibe 3.2), add `--host vibe` and start `vibe`:
 
-**4. Stay up to date.** Ask *"is there an update for juvant-os?"*. The `update` skill installs the latest official release and never touches the files your company has made its own: manifesto, role cards, `CLAUDE.md`, memory.
+```bash
+bash /tmp/juvant-os/setup.sh ~/Projects/acme --company "Acme" --language English --host vibe
+cd ~/Projects/acme && git init
+vibe
+```
+
+Start `vibe` in the company folder itself, not a subfolder, and trust the folder when Vibe asks: otherwise it reads neither the instructions nor the skills nor the advisors.
+
+Setup also adds a guard to `~/.vibe/hooks.toml`. On this computer, it applies the hard limits in this company's folders even when Vibe doesn't load the company's own settings: an untrusted folder or a subfolder. On another computer, run `bash .claude/skills/update/update.sh` once in the company to add the guard there. When the company's own hook is loaded, Vibe shows the line `Duplicate hook name: 'juvant-limits'`: that's the guard giving way to it.
+
+Add `--country it` for the Italian pack. You can also pass `--ceo`, `--cos`, `--legal`, `--finance` and `--ethics` names; the Chief of Staff fills in whatever you leave out with you.
+
+**3. In the first session,** the Chief of Staff writes the manifesto with you, names the advisors, fills in the role cards and records the setup as your first decision. Then commit, ideally to a **private** repository.
+
+**4. Stay up to date.** Ask *"is there an update for juvant-os?"*. The `update` skill installs the latest official release. It never touches the files your company has made its own: manifesto, role cards, `CLAUDE.md`, memory.
 
 > [!TIP]
 > Found a defect in the framework? The `bugfix` skill sends the fix upstream as a draft pull request, or as a private security report.
@@ -168,14 +191,14 @@ claude --name cos --remote-control
 
 ## 🧪 Try it on Morvento
 
-[`examples/morvento/`](examples/morvento/) is a complete company you can play with: a **fictional** Italian B2B software and consulting firm, six people, on Microsoft 365. It has a manifesto, named advisors (Ettore, Greta, Leone), a Chief of Staff called Nora, memory, and test documents with known problems: a client contract with bad clauses, a client who pays late.
+[`examples/morvento/`](examples/morvento/) is a complete company to play with: a **fictional** Italian B2B software and consulting firm, six people, on Microsoft 365. It has a manifesto, named advisors (Ettore, Greta, Leone), a Chief of Staff called Nora, memory, and test documents with known problems: a client contract with bad clauses, a client who pays late.
 
 ```bash
 cp -R examples/morvento /tmp/morvento && cd /tmp/morvento
 git init && claude
 ```
 
-Then try *"review the contract in samples/contracts"*, or *"who owes us money?"*.
+Then try *"review the contract in samples/contracts"* or *"who owes us money?"*.
 
 ---
 
@@ -183,27 +206,31 @@ Then try *"review the contract in samples/contracts"*, or *"who owes us money?"*
 
 | Path | What |
 |---|---|
-| 📦 [`framework/`](framework/) | Everything `setup` and `update` install into a company repository: agents, skills, hooks, dashboard, templates, country packs |
-| 🧪 [`examples/morvento/`](examples/morvento/) | The fictional reference company, kept in sync with the framework by CI |
-| 🧳 [`tools/`](tools/), [`docs/migrating-from-v1.md`](docs/migrating-from-v1.md) | Moving a v1 company to v2 |
-| ✅ [`tests/`](tests/) | Lint, the `framework/FILES` check, unit and end-to-end tests: `bash tests/run.sh` |
+| 📦 [`framework/`](framework/) | What `setup` and `update` install in a company: agents, skills, hooks, dashboard, templates, country packs. [`FILES`](framework/FILES) lists every path. |
+| 🧰 [`setup.sh`](setup.sh) | Creates a company repository from a release. |
+| 🧪 [`examples/morvento/`](examples/morvento/) | The fictional reference company. CI keeps its framework files in sync. |
+| ✅ [`tests/`](tests/) | Lint, the `FILES` check, unit and end-to-end tests: `bash tests/run.sh`. |
+| 📚 [`docs/`](docs/) | [Moving from v1](docs/migrating-from-v1.md), and how maintainers change the hooks and review adopter fixes. |
+| 🧳 [`tools/`](tools/) | The v1 to v2 migration script. |
+
+In a company, the framework lives in `.claude/`, and the hard limits in `.claude/hooks/juvant_hooks.py`, with an adapter for each program. On Mistral Vibe, `update` also keeps `.vibe/` (settings, hooks, the advisors as Vibe subagents) and the `AGENTS.md` link.
 
 ---
 
 ## ↩️ Coming from v1
 
-v1 is frozen on the [`v1` branch](https://github.com/juvantlabs/juvant-os/tree/v1). Instances on v1.22.2 or later sync from there and aren't affected by v2 on `main`.
+v1 is frozen on the [`v1` branch](https://github.com/juvantlabs/juvant-os/tree/v1). Instances on v1.22.2 or later sync from there and aren't affected by v2.
 
 > [!WARNING]
 > **On an older v1, don't sync from `main`.** Move to v1.22.2 or later from the `v1` branch first. v2 doesn't install over v1: see [moving a company from v1 to v2](docs/migrating-from-v1.md).
 
-What changed: v2 is much lighter. Instead of a dozen named C-level agents, a database and scheduled jobs, it has one Chief of Staff, three advisors, markdown memory in git and hooks written in Python.
+v2 is much lighter. Instead of a dozen named C-level agents, a database and scheduled jobs, it has one Chief of Staff, three advisors, markdown memory in git and hooks written in Python.
 
 ---
 
 ## 🤝 Contributing and security
 
-- 🐛 **Contributions:** see [CONTRIBUTING.md](CONTRIBUTING.md). Adopters send framework fixes with the `bugfix` skill.
+- 🐛 **Contributions:** see [CONTRIBUTING.md](CONTRIBUTING.md). Companies running juvant-os send framework fixes with the `bugfix` skill.
 - 🔐 **Vulnerabilities:** report them privately, as described in [SECURITY.md](SECURITY.md). Please don't open a public issue.
 
 ---
@@ -212,6 +239,6 @@ What changed: v2 is much lighter. Instead of a dozen named C-level agents, a dat
 
 **MIT licensed** · see [LICENSE](LICENSE)
 
-Maintained by [juvantlabs](https://github.com/juvantlabs), built with Claude Code
+Maintained by [juvantlabs](https://github.com/juvantlabs)
 
 </div>
