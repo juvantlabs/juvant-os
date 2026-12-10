@@ -154,6 +154,11 @@ def limits_verdict(verdict):
     """Every limits deny or ask: logged, then answered in the host's format."""
     if hasattr(signal, "setitimer"):
         signal.setitimer(signal.ITIMER_REAL, 0)  # the decision is taken: the answer must not be cut short
+    if globals().get("HOST") == "vibe":
+        if verdict.decision == "ask":
+            verdict = Verdict("deny", verdict.reason + VIBE_NO_ASK)
+        log_decision(verdict.decision, verdict.reason)
+        vibe_reply(verdict)
     log_decision(verdict.decision, verdict.reason)
     claude_code_reply(verdict)
 
@@ -1139,6 +1144,100 @@ def claude_code_call(raw):
 
 def cmd_limits():
     judge(claude_code_call(sys.stdin.read()))
+
+
+# ── Mistral Vibe's adapter: its pre_tool event in, its hook answer out ──────
+# Vibe (3.2) runs `.vibe/hooks.toml` hooks in the session folder, with the event on stdin. A strict hook answers
+# {"decision": "allow"|"deny", "reason"} on stdout, exit 0; any failure blocks the call. Vibe can't ask the user
+# from a hook, so an ask is a deny that says why.
+# Vibe tool -> (Claude Code tool, {Claude Code argument: Vibe argument}, Vibe arguments that change nothing checked).
+VIBE_CALLS = {
+    "file_system.bash": ("Bash", {"command": "command"}, {"timeout"}),
+    "process.start": ("Bash", {"command": "command"}, set()),  # a command started in the background
+    "file_system.read_file": ("Read", {"file_path": "file_path"}, {"offset", "limit"}),
+    "file_system.write_file": ("Write", {"file_path": "file_path", "content": "content"}, set()),
+    "file_system.edit": ("Edit", {"file_path": "file_path", "old_string": "old_string", "new_string": "new_string"},
+                         {"replace_all"}),
+    "skill.read": ("Skill", {"skill": "name"}, set()),
+}
+# Vibe tools that do nothing the limits check: a subagent's own calls come through this hook, and the process
+# tools only read or stop a process that process.start (checked) began.
+VIBE_UNCHECKED = {"agents.spawn", "self.wait", "process.output", "process.list", "process.stop", "ui.ask_user_question",
+                  "vibe.todo"}
+VIBE_NO_ASK = (" Mistral Vibe can't ask the CEO from a hook, so the call is blocked. Don't retry: tell the CEO what "
+               "you meant to do and why; they can do it themselves.")
+HOST = "claude-code"
+
+
+def vibe_name(tool):
+    """A Vibe MCP or connector tool -> its mcp__ name for the MCP rules, or ""."""
+    m = re.fullmatch(r"mcp_([A-Za-z0-9_$]+)\.([A-Za-z0-9_$]+)", tool)
+    if m:
+        server, name = m.groups()
+    elif re.fullmatch(r"connector_[A-Za-z0-9_$]+", tool):
+        server, name = "connector", tool[len("connector_"):]
+    else:
+        return ""
+    # The MCP rules read the part after the last "__": a doubled "_" inside the name must not hide its verb.
+    return f"mcp__{server}__{re.sub(r'_{2,}', '_', name)}"
+
+
+def vibe_call(raw):
+    """Vibe's pre_tool event (the raw stdin) -> the call judge() checks. Denies what it can't read."""
+    global LAST_EVENT
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        ev = None
+    ev = ev if isinstance(ev, dict) else {}
+    LAST_EVENT = ev  # the log names the tool as Vibe called it
+    tool, inp, cwd = ev.get("tool_name"), ev.get("tool_input"), ev.get("cwd")
+    why = ""
+    if ev.get("hook_event_name") != "pre_tool":
+        why = "not a pre_tool event"
+    elif not isinstance(tool, str) or not tool:
+        why = "no tool name"
+    elif not isinstance(inp, dict):
+        why = "arguments that aren't an object"
+    elif not isinstance(cwd, str) or not os.path.isabs(cwd):
+        why = "no session folder"
+    if why:
+        deny(f"juvant-os hard limits: this Mistral Vibe call can't be checked ({why}), so it is blocked.")
+    call = {"session_id": str(ev.get("session_id") or ""), "cwd": cwd, "tool_name": tool, "tool_input": inp}
+    if tool in VIBE_UNCHECKED:
+        return call
+    mcp = vibe_name(tool)
+    if mcp:
+        return dict(call, tool_name=mcp)
+    if tool not in VIBE_CALLS:
+        deny(f"juvant-os hard limits: the limits don't know Mistral Vibe's tool {one_line(tool, 60)!r}, so it is "
+             "blocked. Use bash or the file tools; if this tool is needed, tell the CEO.")
+    name, args, inert = VIBE_CALLS[tool]
+    extra = sorted(set(inp) - set(args.values()) - inert)
+    missing = [v for v in args.values() if not isinstance(inp.get(v), str)]
+    if extra or missing:
+        deny(f"juvant-os hard limits: Mistral Vibe's {tool} came "
+             + (f"with `{extra[0]}`" if extra else f"without `{missing[0]}`")
+             + ", which the limits can't check, so it is blocked.")
+    out = {mine: inp[theirs] for mine, theirs in args.items()}
+    if "file_path" in out:  # Vibe sends paths relative to the session folder; the checks resolve them from the repo
+        out["file_path"] = os.path.join(cwd, os.path.expanduser(out["file_path"]))
+    return dict(call, tool_name=name, tool_input=out)
+
+
+def vibe_reply(verdict):
+    """A Verdict in Vibe's pre_tool answer. Exits."""
+    emit({"decision": "deny", "reason": verdict.reason})
+    sys.exit(0)
+
+
+def cmd_vibe_limits():
+    global HOST
+    HOST = "vibe"
+    judge(vibe_call(sys.stdin.read()))
+    if hasattr(signal, "setitimer"):
+        signal.setitimer(signal.ITIMER_REAL, 0)  # a timeout after this line would add a second answer
+    emit({"decision": "allow"})
 
 
 def judge(ev):
@@ -3593,6 +3692,7 @@ COMMANDS = {
     "close-authorization": cmd_close_authorization,
     "fix-registration": cmd_fix_registration,
     "limits": cmd_limits,
+    "vibe-limits": cmd_vibe_limits,
     "session-start": cmd_session_start,
     "subagent-start": cmd_subagent_start,
     "subagent-stop": cmd_subagent_stop,
@@ -3605,7 +3705,8 @@ if __name__ == "__main__":
     if name not in COMMANDS:
         sys.stderr.write("usage: juvant_hooks.py " + "|".join(COMMANDS) + "\n")
         sys.exit(2)
-    if name == "limits" and hasattr(signal, "setitimer"):
+    checks = name in ("limits", "vibe-limits")
+    if checks and hasattr(signal, "setitimer"):
         # A check that never ends would time out, and a hook that times out doesn't block.
         def too_long(*_):
             deny("juvant-os hard limits: the check took too long. Blocked to stay safe: write the call more simply.")
@@ -3620,7 +3721,7 @@ if __name__ == "__main__":
     except Verdict as v:  # only limits decides; the timeout can fire anywhere until the answer
         limits_verdict(v)
     except Exception as e:  # noqa: BLE001 — a crash in limits must block, elsewhere it must not
-        if name == "limits":
+        if checks:
             limits_verdict(Verdict("deny", f"juvant-os hard limits: the check failed ({type(e).__name__}: {e}). "
                                            "Blocked to stay safe."))
         sys.stderr.write(f"juvant_hooks {name}: {type(e).__name__}: {e}\n")

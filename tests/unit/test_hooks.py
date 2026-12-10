@@ -816,6 +816,89 @@ class Engine(HookCase):
             h.claude_code_call(json.dumps({"tool_name": "x-send_mail", "tool_input": {}}))
         self.assertEqual(c.exception.decision, "deny")
 
+class VibeHost(HookCase):
+    """vibe-limits: Mistral Vibe's pre_tool event through the same engine, answered in Vibe's format."""
+    def vibe(self, tool, inp, cwd=None, script=SCRIPT, **event):
+        ev = dict({"hook_event_name": "pre_tool", "session_id": "v1", "parent_session_id": None,
+                   "transcript_path": "/x", "cwd": cwd or self.repo, "tool_name": tool, "tool_call_id": "c1",
+                   "tool_input": inp}, **event)
+        rc, out, err = self.run_hook("vibe-limits", ev, script)
+        self.assertEqual(rc, 0, err)  # Vibe reads the answer only from exit 0: anything else is a failure
+        self.assertIn(out.get("decision"), ("allow", "deny"), out)
+        return out["decision"], out.get("reason", "")
+
+    def test_same_engine_as_claude_code(self):
+        for vibe, inp, tool, mine in (
+                ("file_system.bash", {"command": "git push --force", "timeout": 120}, "Bash", {"command": "git push --force"}),
+                ("file_system.bash", {"command": "git status"}, "Bash", {"command": "git status"}),
+                ("process.start", {"command": "git push --force"}, "Bash", {"command": "git push --force"}),
+                ("file_system.write_file", {"file_path": "a.md", "content": "AKIA" + "ABCDEFGHIJKLMNOP"}, "Write",
+                 {"file_path": "a.md", "content": "AKIA" + "ABCDEFGHIJKLMNOP"}),
+                ("file_system.read_file", {"file_path": "README.md", "offset": 1}, "Read", {"file_path": "README.md"}),
+                ("mcp_m365.outlook_send_mail", {}, P_LOCAL + "outlook_send_mail", {}),
+                ("mcp_m365.outlook_create_draft", {}, P_LOCAL + "outlook_create_draft", {})):
+            with self.subTest(vibe=vibe, inp=inp):
+                self.assertEqual(self.vibe(vibe, inp)[0], self.decision(tool, mine))
+
+    def test_an_ask_is_a_deny_that_says_why(self):
+        self.assertEqual(self.decision("Write", {"file_path": ".claude/settings.json", "content": "{}"}), "ask")
+        d, reason = self.vibe("file_system.write_file", {"file_path": ".claude/settings.json", "content": "{}"})
+        self.assertEqual(d, "deny")
+        self.assertIn("protect-claude-dir", reason)
+        self.assertIn("can't ask the CEO", reason)
+        self.assertEqual(self.state("activity.jsonl")[-1]["event"], "limits_deny")
+        self.assertEqual(self.state("activity.jsonl")[-1]["tool"], "file_system.write_file")
+
+    def test_paths_are_relative_to_the_session_folder(self):
+        sub = os.path.join(self.repo, "notes")
+        os.makedirs(sub)
+        self.assertEqual(self.vibe("file_system.edit", {"file_path": "../.claude/settings.json", "old_string": "a",
+                                                        "new_string": "b", "replace_all": False}, cwd=sub)[0], "deny")
+        self.assertEqual(self.vibe("file_system.write_file", {"file_path": "x.md", "content": "hi"}, cwd=sub)[0], "allow")
+
+    def test_what_it_cant_read_is_denied(self):
+        for tool, inp, event in (
+                ("process.write", {"id": "1", "input": "rm -rf ~"}, {}),       # input to a running process
+                ("file_system.powershell", {"command": "ls"}, {}),             # a tool the adapter doesn't know
+                ("file_system.write_file", {"path": "a.md", "content": "x"}, {}),  # another argument name
+                ("file_system.bash", {"command": "ls", "cwd": "/"}, {}),       # an argument the checks don't read
+                ("file_system.bash", {"command": ["rm", "-rf", "/"]}, {}),
+                ("file_system.bash", {"command": "ls"}, {"hook_event_name": "post_tool"}),
+                ("file_system.bash", {"command": "ls"}, {"cwd": "relative"}),
+                ("file_system.bash", "ls", {}),
+                ("Bash", {"command": "ls"}, {})):                              # Claude Code's names
+            with self.subTest(tool=tool, inp=inp, event=event):
+                self.assertEqual(self.vibe(tool, inp, **event)[0], "deny")
+        rc, out, _ = self.run_hook("vibe-limits", "not an event")
+        self.assertEqual((rc, out.get("decision")), (0, "deny"))
+
+    def test_mcp_and_connector_names(self):
+        self.assertEqual(self.vibe("connector_Gmail_send_email", {})[0], "deny")
+        self.assertEqual(self.vibe("connector_Gmail_search_emails", {})[0], "allow")
+        self.assertEqual(self.vibe("mcp_bank.send__transfer", {})[0], "deny")  # a doubled _ doesn't hide the verb
+        self.assertEqual(self.vibe("mcp_bank.list_transfers", {})[0], "allow")
+        self.assertEqual(self.vibe("mcp_bank.list.transfers", {})[0], "deny")  # not a name Vibe makes
+
+    def test_tools_that_do_nothing_checked(self):
+        for tool in ("agents.spawn", "self.wait", "process.output", "process.stop", "ui.ask_user_question"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.vibe(tool, {"name": "x", "message": "rm -rf /"})[0], "allow")
+
+    def test_the_timeout_denies_in_vibes_format(self):
+        src = open(SCRIPT, encoding="utf-8").read().replace("CHECK_SECONDS = 25", "CHECK_SECONDS = 0.001")
+        slow = os.path.join(self.repo, "slow")
+        os.makedirs(slow)
+        for name in ("limits.json", "nudges.json"):
+            shutil.copy(os.path.join(HOOKS, name), slow)
+        wrapper = os.path.join(slow, "juvant_hooks.py")
+        with open(wrapper, "w", encoding="utf-8") as f:
+            f.write(src)
+        for _ in range(3):
+            d, reason = self.vibe("file_system.bash", {"command": "git status"}, script=wrapper)
+            self.assertEqual(d, "deny")
+            self.assertIn("took too long", reason)
+
+
 class MonitorCommands(HookCase):
     """Monitor runs a shell command: it gets every Bash rule, with the same decision."""
     def test_monitor_is_checked_like_bash(self):
