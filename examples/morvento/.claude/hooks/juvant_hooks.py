@@ -1046,6 +1046,8 @@ def judge(ev):
     """The hard limits on one call (see claude_code_call): returns to allow it, raises a Verdict otherwise."""
     tool = ev["tool_name"]
     inp = ev["tool_input"]
+    if tool in ARTIFACT_TOOLS:
+        return artifact_checks(ev)
     if tool not in LIMITS_TOOLS and not tool.startswith("mcp__"):
         return  # a Claude Code tool the limits don't check (Agent, WebFetch, TodoWrite...): as before the matcher widened
     bad = unreadable_text(tool, inp)
@@ -1184,6 +1186,37 @@ def judge(ev):
                 ask(f"juvant-os hard limit ({rule['id']}): {rule['why']}.")
 
 
+def artifact_checks(ev):
+    """A claude.ai page shows what it's made from: the local file it publishes gets the checks of a Read of that
+    file (a private file stays with its readers), and every text it carries those of a Write (no secrets, no
+    private names), on the same path."""
+    inp = ev["tool_input"]
+    paths = [inp[k] for k in ARTIFACT_PATH_KEYS if k in inp]
+    if any(not isinstance(p, str) for p in paths):
+        deny(f"juvant-os hard limits: {ev['tool_name']} with a path that isn't text can't be checked, so it is blocked.")
+    paths = [p for p in paths if p]
+
+    def texts(v, depth=0):
+        if isinstance(v, str):
+            yield v
+        elif depth < 20 and isinstance(v, dict):
+            for k, x in v.items():
+                if not (depth == 0 and k in ARTIFACT_PATH_KEYS):
+                    yield from texts(x, depth + 1)
+        elif depth < 20 and isinstance(v, list):
+            for x in v:
+                yield from texts(x, depth + 1)
+    text = "\n".join(texts(inp))
+    checks = [("Read", {"file_path": p}) for p in paths]
+    checks += [("Write", {"file_path": p, "content": text}) for p in (paths or [""])] if text else []
+    for as_tool, as_input in checks:
+        try:
+            judge(dict(ev, tool_name=as_tool, tool_input=as_input))
+        except Verdict as v:
+            raise Verdict(v.decision, f"{v.reason} ({ev['tool_name']} is checked as a {as_tool} of its "
+                                      + ("file." if as_tool == "Read" else "text.") + ")") from None
+
+
 # ── Claude Code's adapter: its PreToolUse event in, its hook answer out ──────
 # The arguments Claude Code always sends with a checked tool, and their type. A call without them
 # isn't one the checks below can read: they would find nothing and let it through.
@@ -1213,8 +1246,10 @@ CLAUDE_TOOLS = {"Agent", "Task", "TaskCreate", "TaskGet", "TaskList", "TaskOutpu
                 "BashOutput", "KillShell", "RemoteTrigger", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList",
                 "SendFeedback", "Yield", "NotebookRead", "LSP", "SlashCommand", "ReadNotifications", "ReportFindings",
                 "Workflow", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool", "McpTaskCheck",
-                "FetchInboxMessage", "SendToProject", "SendToProjectContext", "EndConversation", "DesignSync",
-                "Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck"}
+                "FetchInboxMessage", "SendToProject", "SendToProjectContext", "EndConversation", "DesignSync"}
+# Claude Code's tools that make a claude.ai page, from a local file or from text: checked by artifact_checks().
+ARTIFACT_TOOLS = ("Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck")
+ARTIFACT_PATH_KEYS = ("file_path", "path")
 ACTION_KEYS = FOREIGN_KEYS | {"command", "file_path", "path", "notebook_path", "content", "new_string", "old_string",
                               "new_source", "edits", "target", "destination"}
 BUILTIN_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
@@ -1239,7 +1274,7 @@ def payload_problem(ev, raw_ok):
     inp = ev.get("tool_input", {})
     if not isinstance(inp, dict):
         return "arguments that aren't an object"
-    if tool.startswith("mcp__") or tool in CLAUDE_TOOLS:
+    if tool.startswith("mcp__") or tool in CLAUDE_TOOLS or tool in ARTIFACT_TOOLS:
         return ""
     if tool not in LIMITS_TOOLS:
         hit = sorted(k for k in inp if k in ACTION_KEYS)

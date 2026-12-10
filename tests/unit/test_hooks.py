@@ -825,6 +825,27 @@ class Engine(HookCase):
             h.claude_code_call(json.dumps({"tool_name": "x-send_mail", "tool_input": {}}))
         self.assertEqual(c.exception.decision, "deny")
 
+class ArtifactTools(HookCase):
+    """Claude Code's Artifact tools publish a page: no secret goes into one."""
+    def test_no_secret_on_a_page(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        for tool, inp in (("Artifact", {"path": "page.html", "content": "<p>" + key + "</p>"}),
+                          ("Artifact", {"file_path": "page.html", "edits": [{"old_str": "a", "new_str": key}]}),
+                          ("ArtifactData", {"path": "page.html", "content": json.dumps({"k": key})}),
+                          ("ArtifactComments", {"path": "page.html", "body": key})):
+            with self.subTest(tool=tool, inp=inp):
+                self.assertEqual(self.decision(tool, inp), "deny")
+        rc, out, err = self.run_hook("limits", {"tool_name": "Artifact", "tool_input": {"path": "p.html", "content": key}})
+        self.assertIn("Artifact is checked as a Write of its text", err)
+
+    def test_ordinary_pages_pass(self):
+        for tool, inp in (("Artifact", {"path": "state/dashboard.html", "title": "Dashboard"}),
+                          ("Artifact", {"file_path": "page.html", "edits": [{"old_str": "a", "new_str": "b"}]}),
+                          ("ArtifactCheck", {"path": "page.html"}), ("ArtifactComments", {})):
+            with self.subTest(tool=tool, inp=inp):
+                self.assertEqual(self.decision(tool, inp), "allow")
+
+
 class VibeHost(HookCase):
     """vibe-limits: Mistral Vibe's pre_tool event through the same engine, answered in Vibe's format."""
     def vibe(self, tool, inp, cwd=None, script=SCRIPT, **event):
@@ -1258,6 +1279,20 @@ class PrivateFiles(HookCase):
         self.assertEqual(self.as_agent("general-purpose", "Bash", {"command": "cat docs/legal/settlement.md"}), "deny")
         self.assertEqual(self.as_agent("general-purpose", "Grep", {"pattern": "x", "path": f}), "deny")
         self.assertEqual(self.as_agent("general-purpose", "Read", {"file_path": os.path.join(self.repo, "docs", "other.md")}), "allow")
+
+    def test_artifact_tools_publish_only_what_the_agent_may_read(self):
+        f = os.path.join(self.repo, "docs", "legal", "settlement.md")
+        for tool, inp in (("Artifact", {"file_path": f, "edits": []}), ("Artifact", {"path": f, "content": "x"}),
+                          ("ArtifactData", {"path": "docs/legal/settlement.md", "content": "{}"}),
+                          ("ArtifactComments", {"path": f}), ("ArtifactCheck", {"file_path": f})):
+            with self.subTest(tool=tool, inp=inp):
+                self.assertEqual(self.as_agent("finance", tool, inp), "deny")
+                self.assertEqual(self.as_agent("legal", tool, inp), "allow")
+        self.assertEqual(self.as_agent("legal", "Artifact", {"path": "page.html", "content": "see 01ITEMIDABC123"}),
+                         "deny", "a page naming a private id is publishing it")
+        self.assertEqual(self.as_agent("legal", "Artifact", {"file_path": f, "content": {"bad": 1}, "path": 3}), "deny")
+        self.assertEqual(self.as_agent("finance", "Artifact", {"path": "state/dashboard.html", "title": "Dashboard"}),
+                         "allow", "an ordinary page")
 
     def test_connector_urls_and_ids(self):
         url = {"uri": "https://x.sharepoint.com/sites/legal/nda.docx"}
