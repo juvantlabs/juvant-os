@@ -63,14 +63,50 @@ def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# Per-machine files in a company repo's state/: each records the sessions of the machine it is on. Committed, two
+# machines (the CEO's computer and a scheduled cloud run) change it at once and conflict on pull, and the hooks
+# rightly let nobody edit it to resolve that; and since it says who each session runs as, a pulled change would
+# decide another machine's identities. So it is never committed.
+STATE_LOCAL = ("session-agents.json", "session-agents.json.lock", ".session-agents.*")
+# Append-only logs in a company repo's state/: two machines add lines to the same file, and keeping both sides'
+# lines is the right merge, so git's built-in union driver merges them without a conflict.
+STATE_UNION = ("*.jsonl merge=union",)
+
+
+def ensure_lines(path, header, lines):
+    """Append to path the lines it doesn't have yet, creating it with header. Best effort."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            have = f.read()
+    except OSError:
+        have = None
+    missing = [x for x in lines if x not in (have or "").splitlines()]
+    if not missing:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            if have is None:
+                f.write(header + "\n")
+            elif have and not have.endswith("\n"):
+                f.write("\n")
+            f.write("".join(x + "\n" for x in missing))
+    except OSError:
+        pass
+
+
 def make_dirs(d):
     """Create d. Under state/ in a project repository (one with .claude/juvant-os-project.json), state/ also gets a
     .gitignore that ignores everything: the hooks' local logs and caches must never reach the project's commits, and
-    a project repository may be public. The company repo keeps state/ tracked, so it gets none."""
+    a project repository may be public. The company repo keeps state/ tracked, except the per-machine files
+    (STATE_LOCAL), and merges the append-only logs by union (STATE_UNION)."""
     os.makedirs(d, exist_ok=True)
     if os.path.commonpath([os.path.abspath(d), STATE]) != STATE:
         return
     if not os.path.isfile(os.path.join(ROOT, ".claude", "juvant-os-project.json")):
+        ensure_lines(os.path.join(STATE, ".gitignore"),
+                     "# Per-machine juvant-os hook state: each machine keeps its own.", STATE_LOCAL)
+        ensure_lines(os.path.join(STATE, ".gitattributes"),
+                     "# Append-only juvant-os logs: a merge keeps both sides' lines.", STATE_UNION)
         return
     gi = os.path.join(STATE, ".gitignore")
     if os.path.exists(gi):

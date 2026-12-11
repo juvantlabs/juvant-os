@@ -616,9 +616,41 @@ class ContextAndActivity(HookCase):
         self.assertNotIn("state/", out)
 
     def test_state_stays_tracked_in_the_company_repo(self):
+        # Logs stay tracked; the per-machine session record does not (two machines would conflict on it).
+        self.run_hook("session-start", {"session_id": "s1"})
         self.run_hook("stop", {"session_id": "s1", "last_assistant_message": "Done."})
         self.assertTrue(self.state("activity.jsonl"))
-        self.assertFalse(os.path.exists(os.path.join(self.repo, "state", ".gitignore")))
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "state", "session-agents.json")))
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        out = subprocess.run(["git", "-C", self.repo, "status", "--porcelain", "--untracked-files=all", "--", "state"],
+                             capture_output=True, text=True, check=True).stdout
+        self.assertIn("state/activity.jsonl", out)
+        self.assertNotIn("session-agents", out)
+        self.run_hook("stop", {"session_id": "s1", "last_assistant_message": "Done."})
+        with open(os.path.join(self.repo, "state", ".gitignore"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("session-agents.json\n"), 1, "the lines are added once")
+
+    def test_company_logs_merge_across_machines(self):
+        # Two machines append to the same log: the merge keeps both sides' lines, with no conflict.
+        self.run_hook("stop", {"session_id": "s1", "last_assistant_message": "Done."})
+        g = ["git", "-C", self.repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t"]
+        subprocess.run(["git", "init", "-q", "-b", "main", self.repo], check=True)
+        subprocess.run(g + ["add", "state"], check=True)
+        subprocess.run(g + ["commit", "-qm", "base"], check=True)
+        log = os.path.join(self.repo, "state", "activity.jsonl")
+        subprocess.run(g + ["checkout", "-qb", "cloud"], check=True)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write('{"event": "cloud"}\n')
+        subprocess.run(g + ["commit", "-qam", "cloud"], check=True)
+        subprocess.run(g + ["checkout", "-q", "main"], check=True)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write('{"event": "laptop"}\n')
+        subprocess.run(g + ["commit", "-qam", "laptop"], check=True)
+        r = subprocess.run(g + ["merge", "-q", "--no-edit", "cloud"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        events = [r["event"] for r in self.state("activity.jsonl")]
+        self.assertIn("cloud", events)
+        self.assertIn("laptop", events)
 
     def test_helper_subagents_log_no_outcome(self):
         self.run_hook("subagent-stop", {"session_id": "s", "agent_id": "a1", "last_assistant_message": "sì, l'ho vista e approvata"})

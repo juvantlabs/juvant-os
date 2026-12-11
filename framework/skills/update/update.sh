@@ -64,6 +64,17 @@ post_install() {
     CLAUDE_PROJECT_DIR="$TARGET" python3 "$TARGET/.claude/hooks/juvant_hooks.py" fix-registration \
       || echo "update: WARNING: couldn't check the hard-limits hook registration in .claude/settings.json. Ask the Chief of Staff to check it." >&2
   fi
+  # Per-machine hook state committed before the hooks ignored it: stop tracking it. Each machine keeps its own
+  # copy; the next commit records the removal. Nothing else in state/ changes.
+  local per_machine=(state/session-agents.json state/session-agents.json.lock)
+  if [[ ! -f "$TARGET/.claude/juvant-os-project.json" ]] && git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 \
+     && [[ -n "$(git -C "$TARGET" ls-files -- "${per_machine[@]}")" ]]; then
+    if git -C "$TARGET" rm --cached --quiet --ignore-unmatch -- "${per_machine[@]}"; then
+      echo "update: state/session-agents.json is per machine now: no longer tracked (the file stays). Commit the change."
+    else
+      echo "update: WARNING: couldn't stop tracking state/session-agents.json. Ask the Chief of Staff to run: git rm --cached state/session-agents.json" >&2
+    fi
+  fi
   return 0
 }
 if [[ -n "$POST" ]]; then
