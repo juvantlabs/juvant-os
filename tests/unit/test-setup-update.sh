@@ -198,6 +198,22 @@ g -C "$K" add -f state/session-agents.json state/activity.jsonl
 out=$(cd "$K" && JUVANT_OS_SETUP=1 bash .claude/skills/update/update.sh --from "$ROOT/framework" 2>&1)
 check "update stops tracking the per-machine session record" "[[ -z \$(g -C '$K' ls-files state/session-agents.json) && -f '$K/state/session-agents.json' ]] && grep -q 'per machine now' <<< '$out'"
 check "update keeps the logs tracked" "[[ -n \$(g -C '$K' ls-files state/activity.jsonl) ]]"
+# A second machine (a scheduled cloud run) still commits the session record while this one updates:
+# the steps update prints must get the pull through, keeping this machine's own record.
+R="$T/shared.git"; g init -q --bare "$R"
+g -C "$K" add -A .; g -C "$K" add -f state/session-agents.json; g -C "$K" commit -qm "before update"
+g -C "$K" remote add origin "$R"; g -C "$K" push -q -u origin HEAD:main
+g clone -q "$R" "$T/cloud"; echo '{"cloud": "cos"}' > "$T/cloud/state/session-agents.json"
+g -C "$T/cloud" commit -qam "cloud run"; g -C "$T/cloud" push -q origin HEAD:main
+echo '{"laptop": "cos"}' > "$K/state/session-agents.json"
+out=$(cd "$K" && JUVANT_OS_SETUP=1 bash .claude/skills/update/update.sh --from "$ROOT/framework" 2>&1)
+g -C "$K" add -A .claude state 2>/dev/null; g -C "$K" commit -qm "update"
+steps=$(sed -nE 's/^ {10}((mv|git) .*)$/\1/p' <<< "$out")
+check "update prints the pull steps" "[[ \$(wc -l <<< \"\$steps\" | tr -d ' ') == 5 ]]"
+( cd "$K" && export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+  && g config pull.rebase false && while IFS= read -r step; do eval "$step" >/dev/null 2>&1; done <<< "$steps" )
+check "the steps get the pull through" "[[ -z \$(g -C '$K' ls-files -u) ]] && g -C '$K' merge-base --is-ancestor \$(g -C '$T/cloud' rev-parse HEAD) HEAD"
+check "this machine keeps its own session record, untracked" "grep -q laptop '$K/state/session-agents.json' && [[ -z \$(g -C '$K' ls-files state/session-agents.json) ]]"
 check "nothing committed" "[[ \$(g -C '$U' log --oneline | wc -l | tr -d ' ') == 2 ]]"
 ( cd "$U" && bash .claude/skills/update/update.sh v9.9.9 --repo "$F" >/dev/null 2>&1 ); check "unknown tag fails" "[[ $? != 0 ]]"
 mkdir -p "$U/.juvant"; ( cd "$U" && bash .claude/skills/update/update.sh v2.900.1 --repo "$F" >/dev/null 2>&1 ); check "update refuses on a v1 instance" "[[ $? == 1 ]]"

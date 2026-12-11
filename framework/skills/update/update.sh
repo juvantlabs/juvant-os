@@ -71,6 +71,18 @@ post_install() {
      && [[ -n "$(git -C "$TARGET" ls-files -- "${per_machine[@]}")" ]]; then
     if git -C "$TARGET" rm --cached --quiet --ignore-unmatch -- "${per_machine[@]}"; then
       echo "update: state/session-agents.json is per machine now: no longer tracked (the file stays). Commit the change."
+      # Another machine may still commit the file until it updates too: the pull then stops, because git won't
+      # overwrite the untracked copy, and the hooks let no agent move it. The CEO runs these once.
+      cat <<'STEPS'
+update: if the next pull stops on state/session-agents.json (another machine still commits it), commit the rest
+        of state/ first, then the CEO runs, in the repository folder (the hooks let no agent move this file):
+          mv state/session-agents.json state/session-agents.json.mine
+          git pull --no-rebase
+          git rm --cached -q --ignore-unmatch state/session-agents.json
+          mv state/session-agents.json.mine state/session-agents.json
+          git commit --no-edit
+        The last command finishes the merge; if git says there is nothing to commit, the pull had already finished.
+STEPS
     else
       echo "update: WARNING: couldn't stop tracking state/session-agents.json. Ask the Chief of Staff to run: git rm --cached state/session-agents.json" >&2
     fi
