@@ -192,6 +192,12 @@ check "the rest of the company settings is kept" "diff '$K/.claude/settings.json
 echo '{"known_prefixes": ["mcp__acme-erp__"]}' > "$K/.claude/limits-company.json"
 ( cd "$K" && JUVANT_OS_SETUP=1 bash .claude/skills/update/update.sh --from "$ROOT/framework" >/dev/null 2>&1 )
 check "update leaves the company's limits file alone" "[[ \$(cat '$K/.claude/limits-company.json') == '{\"known_prefixes\": [\"mcp__acme-erp__\"]}' ]]"
+# Per-machine hook state committed by an earlier version: update stops tracking it and keeps the file.
+mkdir -p "$K/state"; echo '{"s": "cos"}' > "$K/state/session-agents.json"; echo '{}' > "$K/state/activity.jsonl"
+g -C "$K" add -f state/session-agents.json state/activity.jsonl
+out=$(cd "$K" && JUVANT_OS_SETUP=1 bash .claude/skills/update/update.sh --from "$ROOT/framework" 2>&1)
+check "update stops tracking the per-machine session record" "[[ -z \$(g -C '$K' ls-files state/session-agents.json) && -f '$K/state/session-agents.json' ]] && grep -q 'per machine now' <<< '$out'"
+check "update keeps the logs tracked" "[[ -n \$(g -C '$K' ls-files state/activity.jsonl) ]]"
 check "nothing committed" "[[ \$(g -C '$U' log --oneline | wc -l | tr -d ' ') == 2 ]]"
 ( cd "$U" && bash .claude/skills/update/update.sh v9.9.9 --repo "$F" >/dev/null 2>&1 ); check "unknown tag fails" "[[ $? != 0 ]]"
 mkdir -p "$U/.juvant"; ( cd "$U" && bash .claude/skills/update/update.sh v2.900.1 --repo "$F" >/dev/null 2>&1 ); check "update refuses on a v1 instance" "[[ $? == 1 ]]"
