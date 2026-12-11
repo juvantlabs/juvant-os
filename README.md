@@ -92,6 +92,9 @@ A company can **add** its own rules in `.claude/limits-company.json`, but never 
 > [!IMPORTANT]
 > The hard limits are **guardrails against mistakes, not isolation.** They stop an agent from doing the wrong thing by accident. They aren't a sandbox against a determined attacker on your machine.
 
+> [!WARNING]
+> **Browser and screen control are outside the limits.** A browser extension such as Claude in Chrome, or computer use, works by clicking and typing in pages and apps where you're signed in. To the limits, a click on "Send" or "Pay" there is like any other click. Use them only in a session you're watching, never in an unattended task.
+
 ---
 
 ## 🔀 Claude Code, Mistral Vibe or GitHub Copilot
