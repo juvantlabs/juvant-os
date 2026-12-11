@@ -309,6 +309,15 @@ class McpLimits(HookCase):
         _, out, _ = self.run_hook("session-start", {"session_id": "s"})
         self.assertIn("mcp__Office365__", out["hookSpecificOutput"]["additionalContext"])
 
+    def test_browser_extension_known(self):
+        # Claude in Chrome: uploads into a page ask, reading and navigating pass, and none is an unlisted prefix.
+        for tool in ("mcp__claude-in-chrome__file_upload", "mcp__claude-in-chrome__upload_image"):
+            self.assertEqual(self.decision(tool, {"paths": ["/x/a.pdf"]}), "ask", tool)
+        for tool in ("mcp__claude-in-chrome__navigate", "mcp__claude-in-chrome__read_page",
+                     "mcp__claude-in-chrome__get_page_text", "mcp__claude-in-chrome__tabs_context_mcp"):
+            self.assertEqual(self.decision(tool, {}), "allow", tool)
+        self.assertEqual(self.state("limits-findings.jsonl"), [])
+
     def test_known_prefix_no_longer_warned(self):
         # Logged before the prefix was added to known_prefixes: no warning forever after.
         os.makedirs(os.path.join(self.repo, "state"), exist_ok=True)
@@ -2485,7 +2494,7 @@ class Settings(unittest.TestCase):
             known = json.load(f)["known_prefixes"]
         denied = {d[: d.rindex("__") + 2] for d in deny}
         self.assertEqual(denied - set(known), set(), "a prefix with permission denies must be in known_prefixes")
-        self.assertEqual(set(known) - denied, {"mcp__m365-mail__"},
+        self.assertEqual(set(known) - denied, {"mcp__m365-mail__", "mcp__claude-in-chrome__"},
                          "a known prefix without permission denies must be a server with no outbound tools")
 
     def test_matcher_covers_every_checked_tool(self):
