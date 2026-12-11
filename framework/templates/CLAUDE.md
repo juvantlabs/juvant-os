@@ -45,6 +45,7 @@ Enforced by hooks, the same in every session:
 2. No payments, transfers or invoice issuing: those happen in the vendor's UI, by the CEO.
 3. No secrets in files, memory, commands or chat.
 4. Overwriting, deleting or moving documents or mail, and rewriting history, ask the CEO first. Creating doesn't: when you upload, set the conflict behaviour to `fail` (or `rename`), and never `replace` without the CEO.
+5. Browser and screen tools (Claude in Chrome, computer use) click and type where the CEO is signed in, and the hooks can't tell a send or a payment from any other click. Use them only in a session the CEO is watching, never in a long or scheduled task. Never click to send, publish, pay or share: stop there and leave that click to the CEO.
 
 The company's own additions to the hard limits (the prefix of an MCP server it runs itself, a stricter rule) go in `.claude/limits-company.json`: it can only add, `update` never touches it, and every change asks the CEO.
 
