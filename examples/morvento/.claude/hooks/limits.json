@@ -119,7 +119,7 @@
       }
     ]
   },
-  "_known_prefixes": "Servers whose tool names the hard limits were checked against. Each one's outbound tools are also denied in the settings template's permission rules, as a second layer; a server with no outbound tools (m365-mail: drafts, moves and deletes only) has nothing to deny there. claude-in-chrome (the Claude in Chrome browser extension) has no tool named for an outbound action either: its uploads into a web page ask (overwrite rule), but it acts through generic tools (clicks, typing, page scripts), so a send done by clicking in a page is outside what a tool name can show.",
+  "_known_prefixes": "Servers whose tool names the hard limits were checked against. Each one's outbound tools are also denied in the settings template's permission rules, as a second layer; a server with no outbound tools (m365-mail: drafts, moves and deletes only) has nothing to deny there. Nor does claude-in-chrome (the Claude in Chrome browser extension): its uploads into a web page ask (overwrite rule).",
   "known_prefixes": [
     "mcp__claude_ai_Microsoft_365__",
     "mcp__Microsoft_365__",
